@@ -1,0 +1,13 @@
+# Netlify: build the web client from this monorepo root.
+[build]
+  command = "npm run build"
+  publish = "apps/web/dist"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+# React Router is a single-page app — send unknown paths to index.html.
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
