@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { recordSurvey, surveyFor, type SurveyClarity } from "../playtest";
 
 interface DebriefPayload {
   lessonId: string;
@@ -7,12 +8,36 @@ interface DebriefPayload {
   status: string;
   score: number;
   holdAccumS: number;
+  holdNeedS?: number;
+  mode?: string;
   targetAltMslFt: number;
   samples: { t: number; altFt: number; iasKts: number; bankDeg: number }[];
 }
 
+function holdLabel(mode: string | undefined): string {
+  switch (mode) {
+    case "hold":
+    case "airspeed":
+      return "Time in the hold band";
+    case "climb":
+    case "descent":
+    case "combined":
+    case "energy":
+      return "Stable hold after capture";
+    case "turn":
+      return "Wings-level time after the turn";
+    case "stall-recovery":
+      return "Stable fly-away time";
+    case "circuit":
+      return "Pattern / landing time";
+    default:
+      return "Timed objective";
+  }
+}
+
 export function DebriefPage() {
   const { lessonId } = useParams();
+  const [survey, setSurvey] = useState(() => (lessonId ? surveyFor(lessonId) : undefined));
   const data = useMemo(() => {
     try {
       const raw = sessionStorage.getItem(`fls-debrief-${lessonId}`);
@@ -59,8 +84,14 @@ export function DebriefPage() {
         Debrief · {data.lessonId} {data.title}
       </h1>
       <p>
-        Result: <strong>{data.status}</strong> · Score <strong>{data.score}</strong> · Good S&amp;L time{" "}
-        {Math.floor(data.holdAccumS)}s
+        Result: <strong>{data.status}</strong> · Score <strong>{data.score}</strong>
+        {data.mode !== "axis-demo" && data.mode !== "free" ? (
+          <>
+            {" "}
+            · {holdLabel(data.mode)} <strong>{Math.floor(data.holdAccumS)}</strong>s
+            {data.holdNeedS ? ` of ${data.holdNeedS}s needed` : ""}
+          </>
+        ) : null}
       </p>
       <p className="muted">Altitude over time (target {data.targetAltMslFt} ft shown as dashed line).</p>
 
@@ -78,6 +109,27 @@ export function DebriefPage() {
           <polyline fill="none" stroke="#3ecf8e" strokeWidth={2} points={path.pts} />
         </svg>
       )}
+
+      <div className="card" style={{ margin: "1.2rem 0" }}>
+        <h2 style={{ marginTop: 0 }}>How clear was the coach?</h2>
+        <p className="muted">Local only — stored in this browser for playtest notes.</p>
+        <div className="actions">
+          {(["unclear", "ok", "clear"] as SurveyClarity[]).map((value) => (
+            <button
+              key={value}
+              type="button"
+              className={survey?.understood === value ? "primary" : undefined}
+              onClick={() => {
+                if (!lessonId) return;
+                recordSurvey(lessonId, value);
+                setSurvey(surveyFor(lessonId));
+              }}
+            >
+              {value === "unclear" ? "Unclear" : value === "ok" ? "OK" : "Clear"}
+            </button>
+          ))}
+        </div>
+      </div>
 
       <div style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
         <Link className="btn primary" to={`/lesson/${data.lessonId}`}>

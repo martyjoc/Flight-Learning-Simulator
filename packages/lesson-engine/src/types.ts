@@ -12,6 +12,7 @@ export type FlightMode =
   | "axis-demo"
   | "energy"
   | "stall-recovery"
+  | "circuit"
   | "free";
 
 export interface CoachCue {
@@ -37,6 +38,10 @@ export interface FlightInitial {
   windFromDegTrue?: number;
   windSpeedKts?: number;
   windGustKts?: number;
+  bankDeg?: number;
+  pitchDeg?: number;
+  xM?: number;
+  zM?: number;
 }
 
 /** Shared catalog metadata for hub / gates. */
@@ -69,6 +74,7 @@ export interface FlightParams {
   altToleranceFt?: number;
   holdSeconds?: number;
   bankToleranceDeg?: number;
+  headingToleranceDeg?: number;
   iasMinKts?: number;
   iasMaxKts?: number;
   /** Climb/descent target altitude. */
@@ -94,15 +100,25 @@ export interface FlightParams {
   energyRiseKts?: number;
   /** Stall recovery: max altitude lost from the stall break. */
   maxAltLossFt?: number;
-  /** Stall warning must be held this long before recovery counts. */
+  /** Stall warning must be held this long before recovery counts. 0 = first indication. */
   stallHoldSeconds?: number;
+  /** Allow runway contact (takeoff / landing / circuit). */
+  allowGround?: boolean;
+  /** Circuit lesson: where the player is spawned in the pattern. */
+  circuitStart?: "ground" | "upwind" | "downwind" | "final";
+  /** Circuit lesson: when the lesson is complete. */
+  circuitEnd?: "climbout" | "downwind" | "final" | "landing" | "goaround" | "goaround-then-land";
+  patternAltMslFt?: number;
+  rotateMinKts?: number;
+  maxTouchdownFpm?: number;
+  runwayHeadingDeg?: number;
 }
 
 export interface GroundLessonDef extends LessonMeta {
   kind: "ground";
   briefing: string[];
   /** Ground page component key */
-  groundType: "welcome" | "axes-quiz" | "instruments-quiz" | "checklist" | "proficiency";
+  groundType: "welcome" | "axes-quiz" | "instruments-quiz" | "checklist" | "proficiency" | "crosswind-quiz";
 }
 
 export type AnyLessonDef = FlightLessonDef | GroundLessonDef;

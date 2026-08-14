@@ -33,7 +33,7 @@ Most consumer flight simulators optimize for world fidelity and systems depth (M
 
 ### Current state
 
-Greenfield. Workspace `/Users/martin/Flight Learning Simulator` is empty. No tech stack, assets, or curriculum content exist yet. This document defines defaults, interfaces, folder layout, lesson IDs, mastery thresholds, and a PR-ordered implementation path.
+**Thin v1 hardening (active).** Workspace is a playable TypeScript monorepo: React + Babylon.js client, energy / point-mass 172-class model (`@fls/sim-core`), TypeScript lesson catalog (not YAML), IndexedDB progress. **M0–M4 + two sandboxes are playable** at a schematic YPJT 06. M5–M9 exist only as curriculum in this document. Flight model is teaching-oriented energy / point-mass, not 6-DOF coefficient tables. Shared circuit geometry lives in `@fls/sim-core` (`CIRCUIT`: LAT vs TO 06, ~2 km finals, painted-strip landing). Next: closed playtest, then M5 radio still at YPJT — not Perth world or a model rewrite.
 
 ### Pain points this design addresses
 

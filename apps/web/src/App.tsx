@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes } from "react-router-dom";
-import { APP_VERSION, DISCLAIMER_TEXT, DISCLAIMER_VERSION } from "@fls/config";
+import { APP_VERSION, CONTENT_HASH, DISCLAIMER_TEXT, DISCLAIMER_VERSION } from "@fls/config";
 import {
   defaultProgress,
   loadProgress,
@@ -38,12 +38,14 @@ export function App() {
       <header className="topbar">
         <div className="brand">
           Flight Learning Simulator
-          <span>Jandakot · Phase 1</span>
+          <span>Jandakot · Thin v1</span>
         </div>
         <nav className="nav">
           <Link to="/">Campaign</Link>
           <Link to={`/lesson/${continueId}`}>Continue</Link>
-          <span className="version-pill">{APP_VERSION}</span>
+          <span className="version-pill">
+            {APP_VERSION} · {CONTENT_HASH}
+          </span>
         </nav>
       </header>
 

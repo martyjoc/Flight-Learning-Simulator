@@ -5,12 +5,18 @@ import {
   Engine,
   HemisphericLight,
   MeshBuilder,
+  Quaternion,
   Scene,
   StandardMaterial,
   UniversalCamera,
   Vector3,
 } from "@babylonjs/core";
-import type { AircraftState } from "@fls/sim-core";
+import { CIRCUIT, circuitGhostWaypoints, type AircraftState } from "@fls/sim-core";
+
+export interface FlightSceneOptions {
+  /** Faint left-hand 06 ribbon — early circuit lessons only. */
+  ghostCircuit?: boolean;
+}
 
 /** Minimal Babylon scene: sky-ish clear color, ground plane, runway strip, box aircraft. */
 export class FlightScene {
@@ -20,7 +26,7 @@ export class FlightScene {
   private aircraftRoot: ReturnType<typeof MeshBuilder.CreateBox>;
   private disposed = false;
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, options: FlightSceneOptions = {}) {
     this.engine = new Engine(canvas, true, {
       preserveDrawingBuffer: true,
       stencil: true,
@@ -32,6 +38,9 @@ export class FlightScene {
     this.camera = new UniversalCamera("cam", new Vector3(0, 40, -60), this.scene);
     this.camera.minZ = 0.3;
     this.camera.maxZ = 20000;
+    this.camera.inertia = 0;
+    this.camera.inputs.clear();
+    this.camera.upVector = Vector3.Up();
 
     const hemi = new HemisphericLight("hemi", new Vector3(0.2, 1, 0.3), this.scene);
     hemi.intensity = 0.85;
@@ -78,28 +87,49 @@ export class FlightScene {
     ridge.material = ridgeMat;
     ridge.position.set(-900, 55, 2400);
 
-    // Runway strip (visual, along +Z for heading ~0 visual; aircraft may face 060)
-    const runway = MeshBuilder.CreateGround("runway", { width: 40, height: 1400 }, this.scene);
+    // Runway strip — size matches CIRCUIT scoring (grey paint).
+    const runway = MeshBuilder.CreateGround(
+      "runway",
+      { width: CIRCUIT.runwayWidthM, height: CIRCUIT.runwayLengthM },
+      this.scene,
+    );
     const rwyMat = new StandardMaterial("rwyMat", this.scene);
     rwyMat.diffuseColor = new Color3(0.22, 0.22, 0.24);
     rwyMat.specularColor = Color3.Black();
     runway.material = rwyMat;
     runway.position.y = 30.05;
-    runway.rotation.y = (60 * Math.PI) / 180;
+    runway.rotation.y = (CIRCUIT.runwayHeadingDeg * Math.PI) / 180;
 
-    // Centerline marks
-    for (let i = -10; i <= 10; i++) {
-      const mark = MeshBuilder.CreateGround(`cl${i}`, { width: 0.6, height: 18 }, this.scene);
+    // Centerline + long final/upwind lead-in so the strip is findable from the circuit
+    const h = (CIRCUIT.runwayHeadingDeg * Math.PI) / 180;
+    for (let i = -45; i <= 45; i++) {
+      const mark = MeshBuilder.CreateGround(`cl${i}`, { width: i % 8 === 0 ? 2.2 : 0.7, height: i % 8 === 0 ? 28 : 16 }, this.scene);
       const m = new StandardMaterial(`clm${i}`, this.scene);
-      m.diffuseColor = new Color3(0.92, 0.92, 0.9);
-      m.emissiveColor = new Color3(0.2, 0.2, 0.18);
+      const lead = Math.abs(i) > 13;
+      m.diffuseColor = lead ? new Color3(0.95, 0.75, 0.2) : new Color3(0.92, 0.92, 0.9);
+      m.emissiveColor = lead ? new Color3(0.35, 0.25, 0.05) : new Color3(0.2, 0.2, 0.18);
       mark.material = m;
       mark.position.y = 30.08;
-      const along = i * 55;
-      const h = (60 * Math.PI) / 180;
+      const along = i * 70;
       mark.position.x = Math.sin(h) * along;
       mark.position.z = Math.cos(h) * along;
       mark.rotation.y = h;
+    }
+    // Threshold bars at each end
+    for (const end of [-680, 680]) {
+      const bar = MeshBuilder.CreateGround(`thr${end}`, { width: 36, height: 8 }, this.scene);
+      const bm = new StandardMaterial(`thrm${end}`, this.scene);
+      bm.diffuseColor = new Color3(0.95, 0.95, 0.92);
+      bm.emissiveColor = new Color3(0.25, 0.25, 0.22);
+      bar.material = bm;
+      bar.position.y = 30.09;
+      bar.position.x = Math.sin(h) * end;
+      bar.position.z = Math.cos(h) * end;
+      bar.rotation.y = h;
+    }
+
+    if (options.ghostCircuit) {
+      this.addGhostCircuit();
     }
 
     // Simple aircraft: fuselage + wing
@@ -125,11 +155,25 @@ export class FlightScene {
     tail.position.z = -3.2;
     tail.position.y = 1.0;
 
-    this.engine.runRenderLoop(() => {
-      if (!this.disposed) this.scene.render();
-    });
-
     window.addEventListener("resize", this.onResize);
+  }
+
+  private addGhostCircuit(): void {
+    const pts = circuitGhostWaypoints();
+    const points = pts.map((p) => new Vector3(p.x, p.y, p.z));
+    const line = MeshBuilder.CreateLines("ghostCircuit", { points }, this.scene);
+    line.color = new Color3(0.35, 0.85, 0.9);
+    line.alpha = 0.85;
+
+    const markMat = new StandardMaterial("ghostMark", this.scene);
+    markMat.diffuseColor = new Color3(0.25, 0.75, 0.82);
+    markMat.emissiveColor = new Color3(0.12, 0.35, 0.4);
+    markMat.specularColor = Color3.Black();
+    for (const p of pts) {
+      const mark = MeshBuilder.CreateBox(`ghost-${p.name}`, { width: 18, height: 4, depth: 18 }, this.scene);
+      mark.material = markMat;
+      mark.position.set(p.x, p.y, p.z);
+    }
   }
 
   private onResize = () => {
@@ -138,31 +182,47 @@ export class FlightScene {
 
   /** Map sim ENU (x east, y up, z north) into Babylon (x east, y up, z north) — same. */
   syncAircraft(ac: AircraftState): void {
+    if (this.disposed) return;
     const p = ac.position;
+    if (![p.x, p.y, p.z, ac.headingTrueDeg, ac.pitchDeg, ac.bankDeg].every(Number.isFinite)) {
+      return;
+    }
     this.aircraftRoot.position.set(p.x, p.y, p.z);
 
-    // yaw pitch roll from aircraft (heading true: 0 = north = +Z)
+    // Heading 0 = north = +Z. Quaternion avoids Euler-order tilt after a 90° turn.
     const yaw = (ac.headingTrueDeg * Math.PI) / 180;
     const pitch = (ac.pitchDeg * Math.PI) / 180;
     const roll = (ac.bankDeg * Math.PI) / 180;
-    // Babylon rotation: YXZ-ish via rotation quaternion simpler: set euler Y (yaw), X (-pitch?), Z (-roll)
-    this.aircraftRoot.rotation.y = yaw;
-    this.aircraftRoot.rotation.x = -pitch;
-    this.aircraftRoot.rotation.z = -roll;
+    this.aircraftRoot.rotationQuaternion = Quaternion.RotationYawPitchRoll(yaw, -pitch, -roll);
 
-    // Chase camera follows pitch so the horizon moves when you raise or lower the nose
+    // Chase camera: yaw/pitch only so the sky/ground split stays level when wings are level.
     const back = 18;
     const up = 5.2;
     const camX = p.x - Math.sin(yaw) * Math.cos(pitch) * back;
     const camZ = p.z - Math.cos(yaw) * Math.cos(pitch) * back;
     const camY = p.y + up - Math.sin(pitch) * 7;
     this.camera.position.set(camX, camY, camZ);
-    this.camera.setTarget(new Vector3(p.x, p.y + 1.2 + Math.sin(pitch) * 3, p.z));
+    const aimY = p.y + 1.2 + Math.sin(pitch) * 3;
+    const dx = p.x - camX;
+    const dy = aimY - camY;
+    const dz = p.z - camZ;
+    const horiz = Math.hypot(dx, dz) || 1;
+    this.camera.upVector.copyFrom(Vector3.Up());
+    this.camera.rotationQuaternion = Quaternion.RotationYawPitchRoll(
+      Math.atan2(dx, dz),
+      -Math.atan2(dy, horiz),
+      0,
+    );
+  }
+
+  render(): void {
+    if (!this.disposed) this.scene.render();
   }
 
   dispose(): void {
     this.disposed = true;
     window.removeEventListener("resize", this.onResize);
+    this.engine.stopRenderLoop();
     this.scene.dispose();
     this.engine.dispose();
   }

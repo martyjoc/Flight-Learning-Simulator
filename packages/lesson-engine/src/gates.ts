@@ -42,6 +42,9 @@ export function isLessonUnlocked(progress: ProgressLike | null | undefined, less
       isModuleComplete(progress, "M1")
     );
   }
+  if (lessonId === "SB-ypjt-circuits") {
+    return isPassed(progress, "M3-L01") || isPassed(progress, "M3-PROF") || isModuleComplete(progress, "M3");
+  }
 
   // First lesson always open
   if (!lesson.requires && !lesson.requiresAny?.length) return true;

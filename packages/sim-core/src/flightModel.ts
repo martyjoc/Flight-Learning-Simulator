@@ -38,8 +38,10 @@ const THRUST_STATIC_N = 3100;
 const THRUST_PER_MPS = 29;
 /** Airborne idle is not engine-off — a 172 still makes residual thrust at idle. */
 const IDLE_THRUST_FRAC = 0.1;
-const PITCH_CMD_RATE = 18;
-const BANK_CMD_RATE = 46;
+const PITCH_CMD_RATE = 8;
+const BANK_CMD_RATE = 16;
+const PITCH_STICK_DEADBAND = 0.08;
+const ROLL_STICK_DEADBAND = 0.08;
 const PITCH_LIMIT = 40;
 const BANK_LIMIT = 75;
 
@@ -50,16 +52,20 @@ export function createInitialAircraft(options?: {
   onGround?: boolean;
   xM?: number;
   zM?: number;
+  bankDeg?: number;
+  pitchDeg?: number;
 }): AircraftState {
   const onGround = options?.onGround ?? false;
   const altMslFt = options?.altMslFt ?? (onGround ? 99 : 2000);
   const headingTrueDeg = options?.headingTrueDeg ?? 60;
   const iasKts = options?.iasKts ?? (onGround ? 0 : 90);
+  const bankDeg = options?.bankDeg ?? 0;
+  const pitchDeg = options?.pitchDeg ?? 0;
   const headingRad = headingTrueDeg * DEG2RAD;
   const y = altMslFt * FT_TO_M;
   const sigma = Math.max(densityAtAltitudeFt(altMslFt) / RHO_SL, 0.35);
   const tasMps = (iasKts * KTS_TO_MPS) / Math.sqrt(sigma);
-  const orientation = quatFromYawPitchRoll(headingRad, 0, 0);
+  const orientation = quatFromYawPitchRoll(headingRad, pitchDeg * DEG2RAD, bankDeg * DEG2RAD);
 
   return {
     position: vec3(options?.xM ?? 0, y, options?.zM ?? 0),
@@ -79,8 +85,10 @@ export function createInitialAircraft(options?: {
     altMslFt,
     headingTrueDeg,
     vsFpm: 0,
-    bankDeg: 0,
-    pitchDeg: 0,
+    bankDeg,
+    bankTrimDeg: bankDeg,
+    pitchDeg,
+    pitchTrimDeg: pitchDeg,
     flightPathDeg: 0,
   };
 }
@@ -139,10 +147,30 @@ export function stepSim(world: SimWorld, dt = SIM_DT): void {
   let tasMps = Math.max(0, (ac.iasKts * KTS_TO_MPS) / Math.sqrt(sigma));
 
   const qFeel = clamp(ac.iasKts / 72, onGround ? 0.55 : 0.32, 1.12);
-  const pitchRate = c.pitch * PITCH_CMD_RATE * qFeel - pitchDeg * (0.42 + assist * 1.15);
-  const bankRate = c.roll * BANK_CMD_RATE * qFeel - bankDeg * (0.45 + assist * 1.35);
-  pitchDeg = clamp(pitchDeg + pitchRate * dtClamped, -PITCH_LIMIT, PITCH_LIMIT);
-  bankDeg = clamp(bankDeg + bankRate * dtClamped, -BANK_LIMIT, BANK_LIMIT);
+  let pitchTrim = ac.pitchTrimDeg;
+  let pitchRate = 0;
+  if (Math.abs(c.pitch) > PITCH_STICK_DEADBAND) {
+    pitchRate = c.pitch * PITCH_CMD_RATE * qFeel;
+    pitchDeg = clamp(pitchDeg + pitchRate * dtClamped, -PITCH_LIMIT, PITCH_LIMIT);
+    const follow = 1 - Math.exp(-5.5 * dtClamped);
+    pitchTrim = pitchTrim + (pitchDeg - pitchTrim) * follow;
+  } else {
+    const hold = 1.4 + assist * 1.6;
+    pitchRate = (pitchTrim - pitchDeg) * hold;
+    pitchDeg = clamp(pitchDeg + pitchRate * dtClamped, -PITCH_LIMIT, PITCH_LIMIT);
+  }
+  let bankTrim = ac.bankTrimDeg;
+  let bankRate = 0;
+  if (Math.abs(c.roll) > ROLL_STICK_DEADBAND) {
+    bankRate = c.roll * BANK_CMD_RATE * qFeel;
+    bankDeg = clamp(bankDeg + bankRate * dtClamped, -BANK_LIMIT, BANK_LIMIT);
+    const follow = 1 - Math.exp(-5.5 * dtClamped);
+    bankTrim = bankTrim + (bankDeg - bankTrim) * follow;
+  } else {
+    const hold = 1.4 + assist * 1.6;
+    bankRate = (bankTrim - bankDeg) * hold;
+    bankDeg = clamp(bankDeg + bankRate * dtClamped, -BANK_LIMIT, BANK_LIMIT);
+  }
 
   const gust = world.config.wind.gustKts;
   if (gust > 0 && !onGround) {
@@ -183,6 +211,7 @@ export function stepSim(world: SimWorld, dt = SIM_DT): void {
 
     if (stalled && c.pitch > -0.15) {
       pitchDeg = clamp(pitchDeg - 22 * dtClamped, -PITCH_LIMIT, PITCH_LIMIT);
+      pitchTrim = Math.min(pitchTrim, pitchDeg);
     }
 
     vsFpm = tasMps * Math.sin(gammaDeg * DEG2RAD) * M_TO_FT * 60;
@@ -199,25 +228,33 @@ export function stepSim(world: SimWorld, dt = SIM_DT): void {
   }
 
   const groundFt = world.config.groundElevMslM * M_TO_FT;
+  const arriving = !ac.onGround && world.config.groundEnabled && alt <= groundFt + 1.5;
   if (world.config.groundEnabled && alt <= groundFt + 1.5) {
     alt = groundFt;
     onGround = true;
     gammaDeg = 0;
     vsFpm = Math.max(0, vsFpm);
-    if (ias < 48) {
-      pitchDeg *= 0.7;
-      if (ias < 30) pitchDeg = 0;
+    if (ias < 55) {
+      pitchDeg *= 0.82;
+      pitchTrim *= 0.82;
+      if (ias < 32) {
+        pitchDeg = 0;
+        pitchTrim = 0;
+      }
       bankDeg *= 0.88;
+      bankTrim *= 0.88;
     }
-    const rollResist = 1.4 + ias * 0.018 + c.brakes * 11;
+    const rollResist = 1.5 + ias * 0.02 + c.brakes * 22 + (arriving ? 5 : 0);
     const thrustKtS = c.throttle * 6.2;
     tasMps = Math.max(0, tasMps + (thrustKtS - rollResist) * KTS_TO_MPS * dtClamped);
-    if (tasMps * MPS_TO_KTS < 4 && c.throttle < 0.18) tasMps = 0;
+    if (c.brakes > 0.4) tasMps = Math.max(0, tasMps - 10 * KTS_TO_MPS * dtClamped);
+    if (tasMps * MPS_TO_KTS < 8 && (c.throttle < 0.18 || c.brakes > 0.4)) tasMps = 0;
     heading = wrapDeg360(heading + c.yaw * 38 * dtClamped * (ias < 25 ? 1 : 0.22));
 
+    // Liftoff only on a powered takeoff roll — not a flare. Otherwise landings bounce forever.
     const liftOffIas = tasMps * Math.sqrt(sigma) * MPS_TO_KTS;
-    const rotate = liftOffIas > 52 && (c.pitch > 0.22 || liftN > MASS_KG * G * 0.98);
-    if (rotate && liftOffIas > 52) {
+    const takingOff = !arriving && liftOffIas > 55 && c.pitch > 0.22 && c.throttle > 0.5;
+    if (takingOff) {
       onGround = false;
       alt = groundFt + 2;
       gammaDeg = Math.max(1.5, pitchDeg * 0.35);
@@ -238,8 +275,9 @@ export function stepSim(world: SimWorld, dt = SIM_DT): void {
   const airVx = Math.sin(hdgRad) * tasMps;
   const airVz = Math.cos(hdgRad) * tasMps;
   const vy = tasMps * Math.sin(gammaDeg * DEG2RAD);
-  const vx = airVx + windX;
-  const vz = airVz + windZ;
+  // On the ground the wheels constrain you to the heading — do not slide with the wind.
+  const vx = airVx + (onGround ? 0 : windX);
+  const vz = airVz + (onGround ? 0 : windZ);
 
   ac.position.x += vx * dtClamped;
   ac.position.y = alt * FT_TO_M;
@@ -261,7 +299,9 @@ export function stepSim(world: SimWorld, dt = SIM_DT): void {
   ac.headingTrueDeg = heading;
   ac.vsFpm = vsFpm;
   ac.bankDeg = bankDeg;
+  ac.bankTrimDeg = bankTrim;
   ac.pitchDeg = pitchDeg;
+  ac.pitchTrimDeg = pitchTrim;
   ac.flightPathDeg = gammaDeg;
 
   world.timeS += dtClamped;

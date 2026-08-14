@@ -13,12 +13,14 @@ import {
 import {
   createInitialAircraft,
   createSimWorld,
+  enuAlongRight,
   setControls,
   stepSim,
   type SimWorld,
 } from "@fls/sim-core";
 import { recordLessonResult, type ProgressState } from "@fls/progress";
 import { FlightScene } from "../flight/FlightScene";
+import { StallHorn } from "../flight/StallHorn";
 
 interface Props {
   progress: ProgressState | null;
@@ -38,8 +40,10 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
   const worldRef = useRef<SimWorld | null>(null);
   const lessonRef = useRef<LessonRuntime | null>(null);
   const inputRef = useRef<KeyboardMouseInput | null>(null);
+  const hornRef = useRef<StallHorn | null>(null);
   const pausedRef = useRef(true);
   const briefingRef = useRef(true);
+  const terminalPublishedRef = useRef(false);
   const [paused, setPaused] = useState(true);
   const [briefingOpen, setBriefingOpen] = useState(true);
   const [lesson, setLesson] = useState<LessonRuntime | null>(null);
@@ -52,6 +56,8 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     pitch: 0,
     throttle: 0,
     stall: false,
+    rwyLat: 0,
+    rwyAlong: 0,
   });
 
   const bootstrapWorld = useCallback(() => {
@@ -61,8 +67,10 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
       iasKts: def.initial.iasKts,
       headingTrueDeg: def.initial.headingTrueDeg,
       onGround: def.initial.onGround ?? false,
-      xM: 500,
-      zM: 800,
+      xM: def.initial.xM ?? 500,
+      zM: def.initial.zM ?? 800,
+      bankDeg: def.initial.bankDeg,
+      pitchDeg: def.initial.pitchDeg,
     });
     const world = createSimWorld({
       aircraft: ac,
@@ -75,7 +83,7 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
         gustKts: def.initial.windGustKts ?? 0,
       },
     });
-    setControls(world, { throttle: def.initial.throttle, pitch: 0.02 });
+    setControls(world, { throttle: def.initial.throttle, pitch: 0 });
     worldRef.current = world;
     const runtime = createLessonRuntime(def);
     lessonRef.current = runtime;
@@ -91,7 +99,9 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const scene = new FlightScene(canvas);
+    const scene = new FlightScene(canvas, {
+      ghostCircuit: def.id === "M3-L02" || def.id === "M3-L03" || def.id === "M3-L04",
+    });
     sceneRef.current = scene;
     const world = bootstrapWorld();
     if (!world) return;
@@ -102,11 +112,14 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     input.setThrottle(def.initial.throttle);
     inputRef.current = input;
 
+    const horn = new StallHorn();
+    hornRef.current = horn;
+
     let acc = 0;
     let last = performance.now();
     let raf = 0;
     let hudFrame = 0;
-    let terminalPublished = false;
+    terminalPublishedRef.current = false;
 
     const publishLessonUi = (w: SimWorld, runtime: LessonRuntime) => {
       setHud({
@@ -118,66 +131,77 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
         pitch: w.aircraft.pitchDeg,
         throttle: w.controls.throttle,
         stall: w.aircraft.stallWarning,
+        ...(() => {
+          const r = enuAlongRight(w.aircraft.position.x, w.aircraft.position.z, 60);
+          return { rwyLat: r.rightM, rwyAlong: r.alongM };
+        })(),
       });
       setLesson({
         ...runtime,
         objectives: runtime.objectives.map((o) => ({ ...o })),
         cues: [...runtime.cues],
-        samples: runtime.samples,
+        samples: runtime.status === "passed" || runtime.status === "failed" ? runtime.samples : [],
       });
     };
 
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
-      const frameDt = Math.min(0.05, (now - last) / 1000);
-      last = now;
+      try {
+        const frameDt = Math.min(0.05, (now - last) / 1000);
+        last = now;
 
-      // Freeze sim after pass/fail, but keep showing completion UI (not the pause card).
-      if (pausedRef.current || briefingRef.current) {
-        scene.syncAircraft(worldRef.current!.aircraft);
-        return;
-      }
-
-      const w = worldRef.current!;
-      const controls = input.sample();
-      setControls(w, controls);
-
-      acc += frameDt;
-      const maxSteps = 4;
-      let steps = 0;
-      while (acc >= SIM_DT && steps < maxSteps) {
-        stepSim(w, SIM_DT);
-        const snap = {
-          timeS: w.timeS,
-          aircraft: w.aircraft,
-          controls: w.controls,
-          config: w.config,
-        };
-        if (lessonRef.current) {
-          lessonRef.current = updateLesson(lessonRef.current, snap, SIM_DT);
+        // Freeze sim after pass/fail, but keep rendering so the view never dies.
+        if (pausedRef.current || briefingRef.current) {
+          horn.setActive(false);
+          scene.syncAircraft(worldRef.current!.aircraft);
+          scene.render();
+          return;
         }
-        acc -= SIM_DT;
-        steps++;
-      }
 
-      scene.syncAircraft(w.aircraft);
+        const w = worldRef.current!;
+        const controls = input.sample();
+        setControls(w, controls);
 
-      const runtime = lessonRef.current;
-      const ended =
-        runtime != null && (runtime.status === "passed" || runtime.status === "failed");
+        acc += frameDt;
+        const maxSteps = 4;
+        let steps = 0;
+        while (acc >= SIM_DT && steps < maxSteps) {
+          stepSim(w, SIM_DT);
+          const snap = {
+            timeS: w.timeS,
+            aircraft: w.aircraft,
+            controls: w.controls,
+            config: w.config,
+          };
+          if (lessonRef.current) {
+            lessonRef.current = updateLesson(lessonRef.current, snap, SIM_DT);
+          }
+          acc -= SIM_DT;
+          steps++;
+        }
 
-      if (ended && runtime && !terminalPublished) {
-        // Publish terminal state immediately so completion overlay wins over pause UI.
-        terminalPublished = true;
-        pausedRef.current = true;
-        setPaused(true);
-        publishLessonUi(w, runtime);
-        return;
-      }
+        scene.syncAircraft(w.aircraft);
+        scene.render();
+        const muted = typeof localStorage !== "undefined" && localStorage.getItem("fls-mute-audio") === "1";
+        horn.setActive(w.aircraft.stallWarning && !muted);
 
-      hudFrame++;
-      if (hudFrame % 3 === 0 && runtime && !ended) {
-        publishLessonUi(w, runtime);
+        const runtime = lessonRef.current;
+        const ended =
+          runtime != null && (runtime.status === "passed" || runtime.status === "failed");
+
+        hudFrame++;
+        if (runtime && (hudFrame % 3 === 0 || ended)) {
+          publishLessonUi(w, runtime);
+        }
+
+        if (ended && runtime && !terminalPublishedRef.current) {
+          terminalPublishedRef.current = true;
+          pausedRef.current = true;
+          setPaused(true);
+          horn.setActive(false);
+        }
+      } catch {
+        /* keep the frame loop alive if a single sync/render hiccup occurs */
       }
     };
 
@@ -199,6 +223,8 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
       cancelAnimationFrame(raf);
       window.removeEventListener("keydown", onKey);
       input.detach();
+      horn.dispose();
+      hornRef.current = null;
       scene.dispose();
       sceneRef.current = null;
     };
@@ -224,6 +250,8 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
         status: lesson.status,
         score: lesson.score,
         holdAccumS: lesson.holdAccumS,
+        holdNeedS: def.params.holdSeconds ?? def.params.stallHoldSeconds ?? 0,
+        mode: def.mode,
         samples: lesson.samples,
         targetAltMslFt: def.params.targetAltMslFt ?? def.params.captureAltMslFt ?? def.initial.altMslFt,
       }),
@@ -254,6 +282,7 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
   }
 
   function startFlying() {
+    hornRef.current?.unlock();
     briefingRef.current = false;
     setBriefingOpen(false);
     pausedRef.current = false;
@@ -266,6 +295,7 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     sceneRef.current?.syncAircraft(world.aircraft);
     inputRef.current?.setThrottle(def.initial.throttle);
     briefingRef.current = true;
+    terminalPublishedRef.current = false;
     setBriefingOpen(true);
     pausedRef.current = true;
     setPaused(true);
@@ -278,6 +308,8 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
       pitch: world.aircraft.pitchDeg,
       throttle: def.initial.throttle,
       stall: false,
+      rwyLat: 0,
+      rwyAlong: 0,
     });
   }
 
@@ -324,6 +356,10 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
               <span className="label">ALT ft</span>
               {Math.round(hud.alt)}
             </div>
+            <div className="readout">
+              <span className="label">AGL ft</span>
+              {Math.max(0, Math.round(hud.alt - 99))}
+            </div>
             <div className={`readout ${hud.stall ? "ias-stall" : hud.ias < 65 || hud.ias > 140 ? "ias-caution" : "ias-ok"}`}>
               <span className="label">IAS kt</span>
               {Math.round(hud.ias)}
@@ -349,8 +385,34 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
               <span className="label">THR</span>
               {hud.throttle < 0.02 ? "IDLE" : `${Math.round(hud.throttle * 100)}%`}
             </div>
+            <div
+              className={`readout ${Math.abs(hud.rwyLat) > 40 ? "ias-caution" : "ias-ok"}`}
+              title="Left/right of the 06 centreline — not how far along the runway you are"
+            >
+              <span className="label">LAT L/R</span>
+              {Math.abs(hud.rwyLat) < 8
+                ? "CL"
+                : `${Math.round(Math.abs(hud.rwyLat))}${hud.rwyLat > 0 ? "R" : "L"}`}
+            </div>
+            <div
+              className={`readout ${hud.rwyAlong > -1500 && hud.rwyAlong < 800 ? "ias-caution" : ""}`}
+              title="Distance along the runway to the 06 numbers — not left/right of the strip"
+            >
+              <span className="label">TO 06 along</span>
+              {hud.rwyAlong < 0 ? Math.round(-hud.rwyAlong) : `+${Math.round(hud.rwyAlong)}`}
+            </div>
           </div>
           <div className="hud-panel coach">
+            {(def.mode === "circuit" || def.kind === "sandbox") && (
+              <p className="cue info hud-legend">
+                LAT = left/right of the strip · TO 06 = along the runway to the numbers
+              </p>
+            )}
+            {hud.stall && (
+              <p className="cue warn stall-banner" role="alert">
+                STALL HORN — lower the nose (W)
+              </p>
+            )}
             {(lesson?.cues ?? []).slice(0, 3).map((c) => (
               <p key={c.id + c.message} className={`cue ${c.severity}`}>
                 {c.message}

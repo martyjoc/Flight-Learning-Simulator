@@ -1,5 +1,6 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import { AIRCRAFT, YPJT_ARP } from "@fls/config";
+import { AIRCRAFT, APP_VERSION, CONTENT_HASH, YPJT_ARP } from "@fls/config";
 import { CONTROL_HELP } from "@fls/input";
 import {
   MODULES,
@@ -8,19 +9,29 @@ import {
   isPassed,
   nextRecommendedLesson,
 } from "@fls/lesson-engine";
-import { exportProgressJson, type ProgressState } from "@fls/progress";
+import { defaultProgress, exportProgressJson, saveProgress, type ProgressState } from "@fls/progress";
+import { loadSurveys } from "../playtest";
 
 interface Props {
   progress: ProgressState | null;
   onProgressChange: (p: ProgressState) => void;
 }
 
-export function HomePage({ progress }: Props) {
+export function HomePage({ progress, onProgressChange }: Props) {
   const recommended = nextRecommendedLesson(progress);
+  const [muted, setMuted] = useState(
+    () => typeof localStorage !== "undefined" && localStorage.getItem("fls-mute-audio") === "1",
+  );
 
   function downloadExport() {
     if (!progress) return;
-    const blob = new Blob([exportProgressJson(progress)], { type: "application/json" });
+    const payload = {
+      progress: JSON.parse(exportProgressJson(progress)) as ProgressState,
+      surveys: loadSurveys(),
+      appVersion: APP_VERSION,
+      contentHash: CONTENT_HASH,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -29,12 +40,30 @@ export function HomePage({ progress }: Props) {
     URL.revokeObjectURL(url);
   }
 
+  function toggleMute() {
+    const next = !muted;
+    setMuted(next);
+    try {
+      localStorage.setItem("fls-mute-audio", next ? "1" : "0");
+    } catch {
+      /* ignore */
+    }
+  }
+
+  async function resetProgress() {
+    if (!window.confirm("Erase all lesson progress in this browser? This cannot be undone.")) return;
+    const next = defaultProgress();
+    next.disclaimerAcceptedVersion = progress?.disclaimerAcceptedVersion ?? null;
+    await saveProgress(next);
+    onProgressChange(next);
+  }
+
   return (
     <main className="page hero">
       <h1>Learn to fly, one skill at a time</h1>
       <p>
         Master a light trainer at <strong>{YPJT_ARP.name}</strong>. Start with ground school, then
-        basic maneuvers. Later lessons get tighter: energy trades, slow flight, and stall recovery.
+        basic maneuvers, then circuits at runway 06. Later lessons get tighter.
       </p>
       <p className="muted">
         Aircraft: {AIRCRAFT.displayName}. Training-game fidelity — not dual instruction.
@@ -102,11 +131,26 @@ export function HomePage({ progress }: Props) {
           <h2>Progress</h2>
           <p>
             Saved in this browser only. Export after milestones so clearing site data does not wipe
-            your campaign.
+            your campaign. Export includes any local playtest survey taps.
           </p>
-          <button type="button" onClick={downloadExport} disabled={!progress}>
-            Export progress JSON
-          </button>
+          <div className="actions" style={{ marginTop: "0.6rem" }}>
+            <button type="button" onClick={downloadExport} disabled={!progress}>
+              Export progress JSON
+            </button>
+            <button type="button" onClick={() => void resetProgress()}>
+              Reset progress
+            </button>
+          </div>
+        </article>
+        <article className="card">
+          <h2>Settings</h2>
+          <p className="muted">
+            {APP_VERSION} · {CONTENT_HASH}. Audio is stall horn only.
+          </p>
+          <label className="mute-row">
+            <input type="checkbox" checked={muted} onChange={toggleMute} />
+            Mute stall horn
+          </label>
         </article>
       </div>
     </main>

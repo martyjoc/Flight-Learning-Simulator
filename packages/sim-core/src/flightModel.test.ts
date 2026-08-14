@@ -43,6 +43,24 @@ describe("flight model acceptance (Phase 0 subset)", () => {
     expect(world.aircraft.alphaRad).toBeLessThan(alphaHigh);
   });
 
+  it("a flare at landing speed stays on the runway instead of bouncing off", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 68,
+        headingTrueDeg: 60,
+        pitchDeg: 6,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    setControls(world, { throttle: 0.18, pitch: 0.55 });
+    runSeconds(world, 2);
+    expect(world.aircraft.onGround).toBe(true);
+    expect(world.aircraft.altMslFt).toBeLessThan(105);
+  });
+
   it("ground contact keeps aircraft at ground elevation", () => {
     const world = createSimWorld({
       aircraft: createInitialAircraft({ onGround: true, altMslFt: 99, iasKts: 0 }),
@@ -89,10 +107,12 @@ describe("energy exchange (pitch trades speed and height)", () => {
       stabilityAssist: 0.1,
       groundEnabled: false,
     });
-    setControls(world, { throttle: 0, pitch: -0.12 });
-    runSeconds(world, 12);
+    setControls(world, { throttle: 0, pitch: -0.4 });
+    runSeconds(world, 2.5);
+    setControls(world, { throttle: 0, pitch: 0 });
+    runSeconds(world, 8);
     expect(world.aircraft.vsFpm).toBeLessThan(-400);
-    expect(world.aircraft.vsFpm).toBeGreaterThan(-1400);
+    expect(world.aircraft.vsFpm).toBeGreaterThan(-1800);
     expect(world.aircraft.iasKts).toBeGreaterThan(70);
   });
 
@@ -144,6 +164,54 @@ describe("energy exchange (pitch trades speed and height)", () => {
     runSeconds(part, 8);
     expect(idle.aircraft.iasKts).toBeGreaterThan(40);
     expect(part.aircraft.iasKts).toBeGreaterThan(idle.aircraft.iasKts + 6);
+  });
+
+  it("bank attitude holds after the stick is released", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({ altMslFt: 2500, iasKts: 95, headingTrueDeg: 0 }),
+      stabilityAssist: 0,
+      groundEnabled: false,
+    });
+    setControls(world, { throttle: 0.65, roll: 0.8 });
+    runSeconds(world, 2);
+    const held = world.aircraft.bankDeg;
+    expect(held).toBeGreaterThan(12);
+    setControls(world, { throttle: 0.65, roll: 0 });
+    runSeconds(world, 3);
+    expect(world.aircraft.bankDeg).toBeGreaterThan(held - 4);
+    expect(world.aircraft.bankDeg).toBeLessThan(held + 4);
+  });
+
+  it("pitch attitude holds after the stick is released", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({ altMslFt: 2500, iasKts: 95, headingTrueDeg: 0 }),
+      stabilityAssist: 0,
+      groundEnabled: false,
+    });
+    setControls(world, { throttle: 0.65, pitch: 0.8 });
+    runSeconds(world, 2);
+    const held = world.aircraft.pitchDeg;
+    expect(held).toBeGreaterThan(8);
+    setControls(world, { throttle: 0.65, pitch: 0 });
+    runSeconds(world, 3);
+    expect(world.aircraft.pitchDeg).toBeGreaterThan(held - 3);
+    expect(world.aircraft.pitchDeg).toBeLessThan(held + 3);
+  });
+
+  it("on the ground, wind does not slide the aircraft sideways", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({ onGround: true, altMslFt: 99, iasKts: 0, headingTrueDeg: 60 }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+      wind: { fromDegTrue: 330, speedKts: 20, gustKts: 0 },
+    });
+    setControls(world, { throttle: 0, brakes: 1 });
+    const x0 = world.aircraft.position.x;
+    const z0 = world.aircraft.position.z;
+    runSeconds(world, 4);
+    expect(world.aircraft.onGround).toBe(true);
+    expect(world.aircraft.iasKts).toBeLessThan(1);
+    expect(Math.hypot(world.aircraft.position.x - x0, world.aircraft.position.z - z0)).toBeLessThan(2);
   });
 
   it("full throttle from a standstill accelerates on the runway", () => {

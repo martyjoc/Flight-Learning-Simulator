@@ -34,13 +34,51 @@ const INSTRUMENT_QUESTIONS = [
   { q: "Altimeter reading 2000 ft means…", options: ["2000 ft AGL always", "About 2000 ft above sea level (MSL)", "2000 kt"], answer: 1 },
 ];
 
+const CROSSWIND_QUESTIONS = [
+  { q: "A wind from the left on final will try to push you…", options: ["Left of the runway", "Right of the runway", "Straight up"], answer: 1 },
+  { q: "Crabbing means…", options: ["Pointing the nose into the wind", "Only using more throttle", "Raising both wings"], answer: 0 },
+  { q: "If the approach is drifting badly and you cannot stay lined up, you should…", options: ["Force the landing anyway", "Go around", "Close your eyes"], answer: 1 },
+  { q: "A go-around starts with…", options: ["Full power, then a climb attitude", "Idle and a full stall", "Brakes in the air"], answer: 0 },
+  { q: "After a bounce, the first priority is…", options: ["Shove the nose down hard", "Hold a landing attitude and decide: settle or go around", "Turn off the engine"], answer: 1 },
+];
+
 const CHECKLIST = [
-  { id: "fuel", label: "Fuel — sufficient for lesson", detail: "Check quantity (sim: assume adequate)." },
-  { id: "trim", label: "Trim — set for takeoff / level", detail: "Neutral trim for this game stage." },
-  { id: "controls", label: "Controls — free and correct", detail: "Yoke and rudder move freely." },
-  { id: "flaps", label: "Flaps — set as required", detail: "Up for cruise lessons; cycle with F later." },
-  { id: "instruments", label: "Instruments — checked", detail: "ASI, altimeter, heading sensible." },
-  { id: "ready", label: "Ready for runway / lesson", detail: "Brief complete; lookout habit on." },
+  {
+    id: "fuel",
+    label: "Fuel — sufficient for the lesson",
+    detail: "Check quantity before you even think about power.",
+    why: "Fuel first. If you are not going to finish the flight, nothing else on the list matters.",
+  },
+  {
+    id: "trim",
+    label: "Trim — set for takeoff / level",
+    detail: "Neutral trim for this game stage.",
+    why: "Trim next so you are not fighting the stick once you start moving. Attitude comes after you know you have fuel.",
+  },
+  {
+    id: "controls",
+    label: "Controls — free and correct",
+    detail: "Yoke and rudder move freely.",
+    why: "Now confirm the aeroplane will answer. Full and free movement before you rely on it.",
+  },
+  {
+    id: "flaps",
+    label: "Flaps — set as required",
+    detail: "Up for cruise lessons; cycle with F later.",
+    why: "Configuration after the controls check, so you set flaps knowing the lever actually works.",
+  },
+  {
+    id: "instruments",
+    label: "Instruments — checked",
+    detail: "ASI, altimeter, and heading look sensible.",
+    why: "With the airframe set, scan the instruments you will fly on. Catch a dead ASI on the ground, not in the climb.",
+  },
+  {
+    id: "ready",
+    label: "Ready — brief complete, lookout on",
+    detail: "You are prepared to start the lesson.",
+    why: "Last: a deliberate ready call. The list is finished only when you decide you are actually ready.",
+  },
 ];
 
 export function GroundLessonPage({ progress, onProgressChange }: Props) {
@@ -53,14 +91,16 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
   const [quizIndex, setQuizIndex] = useState(0);
   const [quizScore, setQuizScore] = useState(0);
   const [quizDone, setQuizDone] = useState(false);
-  const [checklistDone, setChecklistDone] = useState<Record<string, boolean>>({});
-  const [checklistOrder, setChecklistOrder] = useState<string[]>([]);
+  const [quizMisses, setQuizMisses] = useState<string[]>([]);
+  const [checklistStep, setChecklistStep] = useState(0);
+  const [checklistHint, setChecklistHint] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
   const [score, setScore] = useState(0);
 
   const questions = useMemo(() => {
     if (!def) return [];
     if (def.groundType === "axes-quiz") return AXES_QUESTIONS;
+    if (def.groundType === "crosswind-quiz") return CROSSWIND_QUESTIONS;
     if (def.groundType === "instruments-quiz" || def.groundType === "proficiency") {
       return def.groundType === "proficiency"
         ? [...AXES_QUESTIONS.slice(0, 3), ...INSTRUMENT_QUESTIONS.slice(0, 5)]
@@ -107,13 +147,16 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
     if (!q) return;
     const correct = optionIndex === q.answer;
     const newScore = quizScore + (correct ? 1 : 0);
+    const misses = correct ? quizMisses : [...quizMisses, q.q];
+    if (!correct) setQuizMisses(misses);
     setQuizScore(newScore);
     if (quizIndex + 1 >= questions.length) {
       setQuizDone(true);
       const pct = Math.round((newScore / questions.length) * 100);
-      const need = def.groundType === "proficiency" ? 0.85 : def.groundType === "axes-quiz" ? 1 : 0.8;
+      const need =
+        def.groundType === "proficiency" ? 0.85 : def.groundType === "axes-quiz" ? 1 : 0.8;
       if (newScore / questions.length >= need) {
-        void complete(Math.max(85, pct));
+        void complete(pct);
       }
     } else {
       setQuizIndex((i) => i + 1);
@@ -121,23 +164,22 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
   }
 
   function toggleChecklist(id: string) {
-    if (checklistDone[id]) return;
-    const expected = CHECKLIST[checklistOrder.length]?.id;
-    if (expected !== id) {
-      // allow out of order but track — prefer order
-      setChecklistOrder((o) => [...o, id]);
-    } else {
-      setChecklistOrder((o) => [...o, id]);
+    const expected = CHECKLIST[checklistStep]?.id;
+    if (id !== expected) {
+      const next = CHECKLIST[checklistStep];
+      setChecklistHint(
+        next
+          ? `Not yet — do “${next.label}” first. Checklists are flown in order so you do not skip a live item.`
+          : null,
+      );
+      return;
     }
-    setChecklistDone((d) => ({ ...d, [id]: true }));
-  }
-
-  const checklistComplete = CHECKLIST.every((c) => checklistDone[c.id]);
-  const checklistOrdered = checklistOrder.join(",") === CHECKLIST.map((c) => c.id).join(",");
-
-  function finishChecklist() {
-    if (!checklistComplete) return;
-    void complete(checklistOrdered ? 95 : 85);
+    setChecklistHint(null);
+    if (checklistStep + 1 >= CHECKLIST.length) {
+      void complete(100);
+      return;
+    }
+    setChecklistStep((s) => s + 1);
   }
 
   const nextId = nextRecommendedLesson(
@@ -212,6 +254,7 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
 
       {(def.groundType === "axes-quiz" ||
         def.groundType === "instruments-quiz" ||
+        def.groundType === "crosswind-quiz" ||
         def.groundType === "proficiency") &&
         !finished && (
           <section className="card ground-card">
@@ -244,6 +287,7 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
                     setQuizIndex(0);
                     setQuizScore(0);
                     setQuizDone(false);
+                    setQuizMisses([]);
                   }}
                 >
                   Retry quiz
@@ -256,26 +300,37 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
       {def.groundType === "checklist" && !finished && (
         <section className="card ground-card">
           <h2>Before-flight checklist</h2>
-          <p className="muted">Tap items in order (top to bottom) for full marks.</p>
+          <p className="muted">
+            Do–verify: read the highlighted item, then confirm it. You cannot skip ahead — that is how a
+            real flow is flown.
+          </p>
+          {CHECKLIST[checklistStep] && (
+            <p className="cue hint" style={{ margin: "0.75rem 0 1rem" }}>
+              Now: {CHECKLIST[checklistStep].why}
+            </p>
+          )}
+          {checklistHint && <p className="cue warn">{checklistHint}</p>}
           <ol className="checklist">
-            {CHECKLIST.map((item) => (
-              <li key={item.id}>
-                <button
-                  type="button"
-                  className={checklistDone[item.id] ? "done" : ""}
-                  onClick={() => toggleChecklist(item.id)}
-                  disabled={!!checklistDone[item.id]}
-                >
-                  {checklistDone[item.id] ? "✓ " : "○ "}
-                  {item.label}
-                </button>
-                <span className="muted">{item.detail}</span>
-              </li>
-            ))}
+            {CHECKLIST.map((item, i) => {
+              const done = i < checklistStep;
+              const current = i === checklistStep;
+              return (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className={done ? "done" : current ? "primary" : ""}
+                    onClick={() => toggleChecklist(item.id)}
+                    disabled={done}
+                    aria-current={current ? "step" : undefined}
+                  >
+                    {done ? "✓ " : current ? "→ " : "○ "}
+                    {item.label}
+                  </button>
+                  <span className="muted">{current ? item.detail : done ? "Verified." : "Waiting."}</span>
+                </li>
+              );
+            })}
           </ol>
-          <button type="button" className="primary" disabled={!checklistComplete} onClick={finishChecklist}>
-            Complete checklist
-          </button>
         </section>
       )}
 
@@ -283,8 +338,20 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
         <section className="card ground-card success-card">
           <h2>Lesson complete</h2>
           <p>
-            Score <strong>{score}</strong>. Progress saved in this browser.
+            Score <strong>{score}</strong>
+            {def.groundType === "instruments-quiz" ||
+            def.groundType === "axes-quiz" ||
+            def.groundType === "crosswind-quiz" ||
+            def.groundType === "proficiency"
+              ? ` — ${quizScore}/${questions.length} correct.`
+              : def.groundType === "checklist"
+                ? " — you walked the flow in order, do–verify."
+                : "."}{" "}
+            Progress saved in this browser.
           </p>
+          {quizMisses.length > 0 && (
+            <p className="muted">Missed: {quizMisses.join(" · ")}</p>
+          )}
           <div className="actions" style={{ display: "flex", gap: "0.6rem", flexWrap: "wrap" }}>
             <button type="button" className="primary" onClick={() => navigate(`/lesson/${nextId}`)}>
               Next: {nextId}

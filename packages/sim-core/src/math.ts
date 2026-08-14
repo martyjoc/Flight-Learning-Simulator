@@ -80,3 +80,29 @@ export function wrapDeg360(deg: number): number {
   if (d < 0) d += 360;
   return d;
 }
+
+/** Along-track and right-of-track (m) for a runway heading in ENU. */
+export function enuAlongRight(
+  xM: number,
+  zM: number,
+  headingTrueDeg: number,
+): { alongM: number; rightM: number } {
+  const th = (headingTrueDeg * Math.PI) / 180;
+  return {
+    alongM: xM * Math.sin(th) + zM * Math.cos(th),
+    rightM: xM * Math.cos(th) - zM * Math.sin(th),
+  };
+}
+
+/** Inverse of `enuAlongRight` — place a point by runway along / right metres. */
+export function enuFromAlongRight(
+  alongM: number,
+  rightM: number,
+  headingTrueDeg: number,
+): { x: number; z: number } {
+  const th = (headingTrueDeg * Math.PI) / 180;
+  return {
+    x: alongM * Math.sin(th) + rightM * Math.cos(th),
+    z: alongM * Math.cos(th) - rightM * Math.sin(th),
+  };
+}

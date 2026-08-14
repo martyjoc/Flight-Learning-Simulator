@@ -44,6 +44,23 @@ describe("campaign gates", () => {
     expect(isLessonUnlocked(prog(["M1-PROF"]), "M2-L01")).toBe(true);
   });
 
+  it("locks M3 until Module 2 is finished", () => {
+    expect(isLessonUnlocked(prog(["M2-L03"]), "M3-L01")).toBe(false);
+    expect(isLessonUnlocked(prog(["M2-L04"]), "M3-L01")).toBe(true);
+    expect(isLessonUnlocked(prog(["M2-PROF"]), "M3-L01")).toBe(true);
+  });
+
+  it("locks M4 until a landing lesson from M3 is done", () => {
+    expect(isLessonUnlocked(prog(["M3-L03"]), "M4-L01")).toBe(false);
+    expect(isLessonUnlocked(prog(["M3-L04"]), "M4-L01")).toBe(true);
+    expect(isLessonUnlocked(prog(["M3-PROF"]), "M4-L01")).toBe(true);
+  });
+
+  it("unlocks circuit sandbox after first takeoff lesson", () => {
+    expect(isLessonUnlocked(prog(["M1-L04"]), "SB-ypjt-circuits")).toBe(false);
+    expect(isLessonUnlocked(prog(["M3-L01"]), "SB-ypjt-circuits")).toBe(true);
+  });
+
   it("recommends M2 after Module 1 is finished", () => {
     expect(
       nextRecommendedLesson(prog(["M1-L01", "M1-L02", "M1-L03", "M1-L04", "M1-L05", "M1-L06", "M1-PROF"])),

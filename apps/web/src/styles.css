@@ -113,6 +113,24 @@ button:disabled {
   padding: 0.2rem 0.6rem;
 }
 
+.actions {
+  display: flex;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.mute-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+
+.hud-legend {
+  opacity: 0.85;
+  font-size: 0.78rem;
+}
+
 .page {
   flex: 1;
   padding: 1.5rem;
@@ -432,6 +450,18 @@ button:disabled {
 .stall-flash {
   outline: 3px solid var(--danger);
   outline-offset: -3px;
+}
+
+.stall-banner {
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  animation: stall-blink 0.35s step-end infinite;
+}
+
+@keyframes stall-blink {
+  50% {
+    opacity: 0.35;
+  }
 }
 
 .continue-banner {

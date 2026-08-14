@@ -76,8 +76,12 @@ export interface AircraftState {
   vsFpm: number;
   /** Bank degrees (positive right) */
   bankDeg: number;
+  /** Hands-off bank (deg). Aileron sets bank; release holds this. */
+  bankTrimDeg: number;
   /** Pitch degrees (positive nose up) */
   pitchDeg: number;
+  /** Hands-off pitch (deg). Stick sets attitude; release holds this. */
+  pitchTrimDeg: number;
   /** Flight-path angle degrees (positive climbing). Used for energy exchange. */
   flightPathDeg: number;
 }
