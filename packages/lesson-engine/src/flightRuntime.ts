@@ -1,12 +1,20 @@
 import {
   CIRCUIT,
+  circuitHoopPhase,
+  courseForLesson,
+  coursePassed,
+  courseScore,
+  createCourseTracker,
   describeLateral,
   enuAlongRight,
   enoughFinal,
   farEnoughForBase,
+  hoopNavHint,
   lateralBand,
   onFinalApproach,
   onPaintedRunway,
+  stepCourseTracker,
+  type CourseTracker,
   type SimSnapshot,
 } from "@fls/sim-core";
 import { baseCue, crosswindCue, downwindCue, finalCue, landingCue } from "./circuitCoach.js";
@@ -206,6 +214,13 @@ function baseObjectives(def: FlightLessonDef): ObjectiveProgress[] {
         })
         .map(({ id, label }) => ({ id, label, progress: 0, complete: false }));
     }
+    case "course": {
+      const n = courseForLesson(def.params.courseId ?? def.id)?.hoops.length ?? 4;
+      return [
+        { id: "rings", label: `Fly through the rings (0/${n})`, progress: 0, complete: false },
+        { id: "finish", label: "Complete the course", progress: 0, complete: false },
+      ];
+    }
     case "free":
       return [{ id: "explore", label: "Explore freely — no score", progress: 1, complete: true }];
     default:
@@ -264,6 +279,154 @@ export function updateLesson(runtime: LessonRuntime, snap: SimSnapshot, dt: numb
   if (mode === "energy") return updateEnergy(runtime, snap, dt);
   if (mode === "stall-recovery") return updateStallRecovery(runtime, snap, dt);
   if (mode === "circuit") return updateCircuit(runtime, snap, dt);
+  if (mode === "course") return updateCourse(runtime, snap, dt);
+  return runtime;
+}
+
+function padIds(prefix: string, n: number): string[] {
+  return Array.from({ length: n }, (_, i) => `${prefix}${i}`);
+}
+
+function trackerFromRuntime(runtime: LessonRuntime): CourseTracker | null {
+  const course = courseForLesson(runtime.def.params.courseId ?? runtime.def.id);
+  if (!course) return null;
+  const tracker = createCourseTracker(course);
+  tracker.nextIndex = runtime.phaseData.nextHoop ?? 0;
+  tracker.passedIds = padIds("p", runtime.phaseData.passedN ?? 0);
+  tracker.missedIds = padIds("m", runtime.phaseData.missedN ?? 0);
+  if (runtime.phaseData.hasPos) {
+    tracker.lastPos = {
+      x: runtime.phaseData.px ?? 0,
+      y: runtime.phaseData.py ?? 0,
+      z: runtime.phaseData.pz ?? 0,
+    };
+  }
+  if (runtime.phaseData.courseDone) tracker.status = "complete";
+  return tracker;
+}
+
+function consumeHoopPass(runtime: LessonRuntime, pos: { x: number; y: number; z: number }) {
+  const tracker = trackerFromRuntime(runtime);
+  if (!tracker) return null;
+  const event = stepCourseTracker(tracker, pos);
+  writeTracker(runtime, tracker);
+  return event;
+}
+
+function writeTracker(runtime: LessonRuntime, tracker: CourseTracker): void {
+  runtime.phaseData.nextHoop = tracker.nextIndex;
+  runtime.phaseData.passedN = tracker.passedIds.length;
+  runtime.phaseData.missedN = tracker.missedIds.length;
+  runtime.phaseData.courseDone = tracker.status === "complete" ? 1 : 0;
+  if (tracker.lastPos) {
+    runtime.phaseData.hasPos = 1;
+    runtime.phaseData.px = tracker.lastPos.x;
+    runtime.phaseData.py = tracker.lastPos.y;
+    runtime.phaseData.pz = tracker.lastPos.z;
+  }
+}
+
+function updateCourse(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
+  const refAlt = runtime.def.params.targetAltMslFt ?? runtime.def.params.patternAltMslFt ?? 2500;
+  if (hardFailCheck(runtime, snap, refAlt)) return runtime;
+
+  const tracker = trackerFromRuntime(runtime);
+  if (!tracker) {
+    runtime.cues = [{ id: "course", severity: "warn", message: "No hoop course is defined for this lesson." }];
+    return runtime;
+  }
+
+  const ac = snap.aircraft;
+  const rwy = runtime.def.params.runwayHeadingDeg ?? CIRCUIT.runwayHeadingDeg;
+  const { alongM, rightM } = enuAlongRight(ac.position.x, ac.position.z, rwy);
+  const circuitCourse =
+    tracker.course.id.startsWith("circuit-") ||
+    tracker.course.hoops.some((h) => h.id === "short-final");
+
+  if (ac.onGround && runtime.elapsedS > 3 && (runtime.phaseData.airborne ?? 0) && tracker.status === "running") {
+    if (circuitCourse && onPaintedRunway(alongM, rightM)) {
+      // A runway landing is the end of the circuit, not a crash. Remaining
+      // rings (often short-final past the numbers) are left as misses.
+      while (tracker.nextIndex < tracker.course.hoops.length) {
+        const left = tracker.course.hoops[tracker.nextIndex]!;
+        tracker.missedIds.push(left.id);
+        tracker.nextIndex += 1;
+      }
+      tracker.status = "complete";
+      writeTracker(runtime, tracker);
+    } else if (circuitCourse) {
+      fail(
+        runtime,
+        "You landed off the grey runway before the rings were finished. Land on the paint, or reset.",
+      );
+      return runtime;
+    } else {
+      fail(runtime, "You hit the ground before finishing the rings. Reset and stay at height.");
+      return runtime;
+    }
+  }
+  if (!ac.onGround) runtime.phaseData.airborne = 1;
+
+  const event = tracker.status === "running" ? stepCourseTracker(tracker, ac.position) : null;
+  writeTracker(runtime, tracker);
+
+  const n = tracker.course.hoops.length;
+  const resolved = tracker.passedIds.length + tracker.missedIds.length;
+  setObj(
+    runtime,
+    "rings",
+    n ? tracker.passedIds.length / n : 1,
+    tracker.passedIds.length >= Math.ceil(n * tracker.course.passFraction),
+    `Fly through the rings (${tracker.passedIds.length}/${n})`,
+  );
+  setObj(runtime, "finish", n ? resolved / n : 1, tracker.status === "complete");
+
+  const next = tracker.course.hoops[tracker.nextIndex];
+  if (event?.type === "pass") {
+    runtime.cues = [{ id: "ring", severity: "info", message: `Through ${event.hoop.name} — ${tracker.passedIds.length}/${n}.` }];
+  } else if (event?.type === "miss") {
+    runtime.cues = [
+      {
+        id: "ring",
+        severity: "hint",
+        message: `Missed ${event.hoop.name}. Look ahead for the next glow — do not turn back.`,
+      },
+    ];
+  } else if (next) {
+    const hint = hoopNavHint(next, ac.position, ac.headingTrueDeg);
+    const km = hint.distM >= 1000 ? `${(hint.distM / 1000).toFixed(1)} km` : `${Math.round(hint.distM)} m`;
+    const alt =
+      Math.abs(hint.altDeltaFt) < 40
+        ? "level"
+        : hint.altDeltaFt > 0
+          ? `${Math.round(hint.altDeltaFt)} ft above`
+          : `${Math.round(-hint.altDeltaFt)} ft below`;
+    const lr =
+      Math.abs(hint.relativeDeg) < 8
+        ? "ahead"
+        : hint.relativeDeg > 0
+          ? `${Math.round(hint.relativeDeg)}° right`
+          : `${Math.round(-hint.relativeDeg)}° left`;
+    runtime.cues = [
+      {
+        id: "ring",
+        severity: "info",
+        message: `Next ring: ${next.name} — ${km}, ${lr}, ${alt}.`,
+      },
+    ];
+  }
+
+  runtime.score = courseScore(tracker);
+  if (tracker.status === "complete") {
+    if (coursePassed(tracker)) {
+      pass(runtime, `Course complete — ${tracker.passedIds.length}/${n} rings. Score ${runtime.score}.`);
+    } else {
+      fail(
+        runtime,
+        `Course finished with only ${tracker.passedIds.length}/${n} clean rings. Reset and fly through more of them.`,
+      );
+    }
+  }
   return runtime;
 }
 
@@ -1043,7 +1206,14 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
     runtime.phase += 1;
     runtime.holdAccumS = 0;
   };
+  const nextHoopPhase = (): number | null => {
+    const course = courseForLesson(runtime.def.params.courseId ?? runtime.def.id);
+    const next = course?.hoops[runtime.phaseData.nextHoop ?? 0];
+    return next ? circuitHoopPhase(next.id) : null;
+  };
+  const hoopsOutstanding = () => nextHoopPhase() != null;
   const maybePass = (msg: string) => {
+    if (hoopsOutstanding()) return false;
     if (runtime.phase - 1 >= endAt) {
       runtime.score = 100;
       pass(runtime, msg);
@@ -1056,6 +1226,22 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
   const altTol = p.altToleranceFt ?? 150;
   const { alongM, rightM } = enuAlongRight(ac.position.x, ac.position.z, rwy);
   const needsExtend = endAt > 4;
+  const waitingOnFirstGoAround =
+    (p.circuitEnd === "goaround" || p.circuitEnd === "goaround-then-land") && !(runtime.phaseData.gaDone ?? 0);
+  // Only the landing final counts — not base, not the rejected approach, not a go-around climb.
+  if (runtime.phase === 6 && !ac.onGround && !waitingOnFirstGoAround && ac.vsFpm < 80) {
+    runtime.phaseData.finalPeakIas = Math.max(runtime.phaseData.finalPeakIas ?? 0, ac.iasKts);
+    if (alongM > CIRCUIT.finalGateAlongM + 500 && alongM < CIRCUIT.stripHalfLengthM) {
+      runtime.phaseData.shortFinalPeakIas = Math.max(runtime.phaseData.shortFinalPeakIas ?? 0, ac.iasKts);
+    }
+  }
+  const hoopPass = consumeHoopPass(runtime, ac.position);
+  const hoopPhase = hoopPass?.type === "pass" ? circuitHoopPhase(hoopPass.hoop.id) : null;
+  const hoopCredits = (phase: number) => hoopPhase === phase && nextHoopPhase() !== phase;
+  const holdBlocked = (phase: number) => {
+    const np = nextHoopPhase();
+    return np != null && np <= phase;
+  };
 
   // 0 — takeoff roll
   if (runtime.phase === 0) {
@@ -1111,21 +1297,24 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
   // 2 — climb-out
   if (runtime.phase === 2) {
     const climbAlt = p.captureAltMslFt ?? Math.min(pat, 550);
-    const climbed = ac.altMslFt >= climbAlt && ac.vsFpm > 100;
+    const patternCapture = climbAlt >= pat - 50;
+    const climbed = patternCapture
+      ? ac.altMslFt >= climbAlt - altTol
+      : ac.altMslFt >= climbAlt && ac.vsFpm > 100;
     setObj(runtime, "climbout", clamp01((ac.altMslFt - 99) / Math.max(climbAlt - 99, 200)), climbed);
     runtime.cues = [
       {
         id: "cl",
         severity: ac.stallWarning ? "warn" : "info",
         message: climbed
-          ? "Good climb. If this lesson continues, prepare a left turn."
-          : `Climb through ${Math.round(climbAlt)} ft (now ${Math.round(ac.altMslFt)}). Keep the nose from getting too high.`,
+          ? "Good height. Fly through the 1100 ft ring, then turn left."
+          : `Climb through ${Math.round(climbAlt)} ft (now ${Math.round(ac.altMslFt)}). The first ring is at pattern height — do not turn early.`,
       },
     ];
     if (climbed) runtime.holdAccumS += dt;
     else runtime.holdAccumS = 0;
     runtime.score = Math.max(runtime.score, 25 + Math.round(clamp01((ac.altMslFt - 99) / 400) * 15));
-    if (runtime.holdAccumS >= 3) {
+    if (hoopCredits(2) || (!holdBlocked(2) && runtime.holdAccumS >= 3)) {
       markDone("climbout");
       advance();
       if (maybePass("Passed climb-out. Score 100.")) return runtime;
@@ -1141,13 +1330,11 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
     const offsetOk = rightM < CIRCUIT.crosswindReadyRightM;
     setObj(runtime, "xwind", on && offsetOk ? 1 : on || turning ? 0.5 : 0, on && offsetOk);
     runtime.cues = [crosswindCue({ onHdg: on, offsetOk, rightM })];
-    if (on && offsetOk) {
-      runtime.holdAccumS += dt;
-      if (runtime.holdAccumS >= 1.5) {
-        markDone("xwind");
-        advance();
-        if (maybePass("Passed the crosswind leg.")) return runtime;
-      }
+    if (on && offsetOk) runtime.holdAccumS += dt;
+    if (hoopCredits(3) || (!holdBlocked(3) && on && offsetOk && runtime.holdAccumS >= 1.5)) {
+      markDone("xwind");
+      advance();
+      if (maybePass("Passed the crosswind leg.")) return runtime;
     }
     runtime.score = Math.max(runtime.score, 45);
     return runtime;
@@ -1183,7 +1370,7 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
     if (onHdg && onAlt && spacingOk) runtime.holdAccumS += dt;
     else runtime.holdAccumS = Math.max(0, runtime.holdAccumS - dt * 0.3);
     runtime.score = Math.max(runtime.score, 55 + Math.round(Math.min(1, runtime.holdAccumS / 5) * 10));
-    if (runtime.holdAccumS >= 5 && readyAlong && spacingOk) {
+    if (hoopCredits(4) || (!holdBlocked(4) && runtime.holdAccumS >= 5 && readyAlong && spacingOk)) {
       setObj(runtime, "downwind", 1, true);
       advance();
       if (maybePass("Passed downwind. Score 100.")) return runtime;
@@ -1199,7 +1386,7 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
     const roomForFinal = enoughFinal(alongM);
     runtime.cues = [baseCue({ on, alongM, rightM })];
     if (on) runtime.holdAccumS += dt;
-    if (on && roomForFinal && runtime.holdAccumS >= 2) {
+    if (hoopCredits(5) || (!holdBlocked(5) && on && roomForFinal && runtime.holdAccumS >= 2)) {
       markDone("base");
       advance();
       if (maybePass("Passed base.")) return runtime;
@@ -1246,13 +1433,19 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
       if (good) runtime.holdAccumS += dt;
       else runtime.holdAccumS = Math.max(0, runtime.holdAccumS - dt * 0.2);
       runtime.score = Math.round(35 + 15 * Math.min(1, runtime.holdAccumS / 4));
-      if (runtime.holdAccumS >= 4) {
+      const gaRingsLeft = nextHoopPhase() === 8;
+      const gaComplete =
+        (hoopCredits(8) && !ac.onGround && !ac.stallWarning) ||
+        (runtime.holdAccumS >= 4 && !gaRingsLeft);
+      if (gaComplete) {
         setObj(runtime, "goaround", 1, true);
         if (!thenLand) {
           pass(runtime, "Passed go-around — you flew the aeroplane away instead of forcing a landing.");
           return runtime;
         }
         runtime.phaseData.gaDone = 1;
+        runtime.phaseData.finalPeakIas = 0;
+        runtime.phaseData.shortFinalPeakIas = 0;
         runtime.phase = 2;
         runtime.holdAccumS = 0;
         runtime.cues = [
@@ -1260,6 +1453,14 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
             id: "ga2",
             severity: "info",
             message: "Go-around complete. Now a left-hand circuit: 1100 ft downwind, then land on the grey runway.",
+          },
+        ];
+      } else if (runtime.holdAccumS >= 4 && gaRingsLeft) {
+        runtime.cues = [
+          {
+            id: "ga",
+            severity: "info",
+            message: "Good climb — keep going through the next ring before the lesson finishes.",
           },
         ];
       }
@@ -1292,7 +1493,7 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
     if (stable) runtime.holdAccumS += dt;
     else runtime.holdAccumS = Math.max(0, runtime.holdAccumS - dt * 0.2);
     runtime.score = Math.max(runtime.score, 80 + Math.round(Math.min(1, runtime.holdAccumS / 5) * 8));
-    if (runtime.holdAccumS >= 5) {
+    if (hoopCredits(6) || (!holdBlocked(6) && runtime.holdAccumS >= 5)) {
       setObj(runtime, "final", 1, true);
       advance();
       if (maybePass("Passed a stable final. Score 100.")) return runtime;
@@ -1301,36 +1502,194 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
       setObj(runtime, "final", 1, true);
       runtime.phase = 7;
       runtime.holdAccumS = 0;
+      // Fall through so a first-touch firm arrival is scored on this contact,
+      // not after the bounce hop has already put us back in the air.
+    } else {
+      return runtime;
     }
-    return runtime;
   }
 
   // 7 — landing
-  const sink = Math.abs(runtime.phaseData.lastVs ?? ac.vsFpm);
+  const settleNeed = p.settleSeconds ?? 0;
+  const fieldFt = CIRCUIT.fieldElevFt;
+  const aglFt = ac.altMslFt - fieldFt;
+  const firstTouch = !(runtime.phaseData.touched ?? 0);
+  const sink = firstTouch
+    ? Math.abs(ac.justContacted && ac.contactSinkFpm != null ? ac.contactSinkFpm : (runtime.phaseData.lastVs ?? ac.vsFpm))
+    : Math.abs(runtime.phaseData.lastVs ?? ac.vsFpm);
+
+  if ((runtime.phaseData.touched ?? 0) && !ac.onGround) {
+    runtime.phaseData.bounced = 1;
+    runtime.phaseData.rebound = 1;
+    runtime.phaseData.bouncePeak = Math.max(runtime.phaseData.bouncePeak ?? 0, aglFt);
+    runtime.holdAccumS = 0;
+    const goingAround = snap.controls.throttle > 0.55 && (ac.vsFpm > 80 || ac.iasKts > 68);
+    if (goingAround) {
+      runtime.cues = [
+        {
+          id: "ld",
+          severity: "hint",
+          message:
+            aglFt > 60
+              ? "Go-around — good. Climb away, then come back and land it. Hold a climb attitude (S) and keep the wings level."
+              : "Go-around — power and climb. Don't try to salvage this one. Come back for another landing.",
+        },
+      ];
+      if (aglFt > 80) {
+        runtime.phase = 6;
+        runtime.phaseData.touched = 0;
+        runtime.phaseData.rebound = 0;
+        runtime.phaseData.bounced = 0;
+        runtime.phaseData.goAroundAfterFirm = runtime.phaseData.firmTouch ?? 0;
+        runtime.phaseData.finalPeakIas = 0;
+        runtime.phaseData.shortFinalPeakIas = 0;
+        runtime.holdAccumS = 0;
+      }
+      setObj(runtime, "landing", 0.4, false, "Go around, then land");
+      return runtime;
+    }
+    if (aglFt > 28) {
+      fail(runtime, "You ballooned after touchdown. Hold the flare (S), do not shove the nose down. Reset and let it settle — or go around.");
+      return runtime;
+    }
+    runtime.cues = [
+      {
+        id: "ld",
+        severity: "hint",
+        message: "Bounce — hold the flare attitude (S). Do not push the nose down. Let it settle; add a touch of power only if you get high.",
+      },
+    ];
+    setObj(runtime, "landing", 0.7, false, "Stay down after the bounce");
+    return runtime;
+  }
+
   if (ac.onGround && runtime.elapsedS > 2) {
     const flared = (runtime.phaseData.flared ?? 0) > 0 || ac.pitchDeg > 1;
-    const soft = sink <= maxSink;
+    const useSink = firstTouch ? sink : (runtime.phaseData.touchSink ?? sink);
+    const soft = useSink <= maxSink;
     const hdgOk = hdgOn(ac.headingTrueDeg, rwy, 30);
     const onStrip = onPaintedRunway(alongM, rightM);
-    setObj(runtime, "landing", soft && hdgOk && onStrip ? 1 : 0.55, false);
-    if (!onStrip) {
+    setObj(runtime, "landing", soft && hdgOk && onStrip ? (settleNeed > 0 ? 0.75 : 1) : 0.55, false);
+    if (!onStrip && firstTouch) {
       fail(
         runtime,
         `You landed ${describeLateral(rightM)}, not on the grey runway. LAT is left/right of the paint — grass does not count.`,
       );
       return runtime;
     }
-    if (!soft) {
+    if (!onStrip && !firstTouch) {
+      runtime.phaseData.rolledOff = 1;
+      const hdgErr = headingDiff(ac.headingTrueDeg, rwy);
+      runtime.cues = [
+        {
+          id: "ld",
+          severity: "warn",
+          message:
+            hdgErr < -6
+              ? "You're rolling onto the grass. Rudder right (E) toward 060 — after touchdown the wheels follow the nose, not the crab."
+              : hdgErr > 6
+                ? "You're rolling onto the grass. Rudder left (Q) toward 060 so the wheels stay on the paint."
+                : "You're rolling off the paint. Steer with rudder (Q/E) back to 060.",
+        },
+      ];
+      runtime.score = Math.max(runtime.score, 80);
+      return runtime;
+    }
+    const roomToRecover = alongM < CIRCUIT.stripHalfLengthM - 180;
+    if (!soft && firstTouch) {
+      // Near the numbers there is still runway — bounce, settle, or go around.
+      // A crash rate, or a firm arrival with no pavement left, still ends it.
+      if (onStrip && roomToRecover && sink < 1200) {
+        runtime.phaseData.touched = 1;
+        runtime.phaseData.touchSink = sink;
+        runtime.phaseData.touchIas = ac.iasKts;
+        runtime.phaseData.firmTouch = 1;
+        runtime.phaseData.bounced = 1;
+        runtime.holdAccumS = 0;
+        runtime.cues = [
+          {
+            id: "ld",
+            severity: "warn",
+            message: `Firm arrival (${Math.round(sink)} fpm) — that can bounce. Hold the flare (S), do not shove the nose down. Let it settle, or go around (power and climb).`,
+          },
+        ];
+        setObj(runtime, "landing", 0.45, false, "Recover the firm arrival");
+        runtime.score = Math.max(runtime.score, 70);
+        return runtime;
+      }
       fail(
         runtime,
-        `Firm arrival (${Math.round(sink)} fpm). Aim below ${maxSink} fpm — flare with S before touchdown.`,
+        roomToRecover
+          ? `Firm arrival (${Math.round(useSink)} fpm). Aim below ${maxSink} fpm — flare with S before touchdown.`
+          : `Firm arrival (${Math.round(useSink)} fpm) with little runway left. Aim below ${maxSink} fpm, or go around earlier.`,
       );
       return runtime;
     }
+    if (!firstTouch && (runtime.phaseData.rebound ?? 0) && sink > maxSink + 120) {
+      fail(
+        runtime,
+        `Second firm arrival (${Math.round(sink)} fpm). Hold the flare or go around — don't drive it on.`,
+      );
+      return runtime;
+    }
+    if (!firstTouch) runtime.phaseData.rebound = 0;
+    if (firstTouch) {
+      runtime.phaseData.touched = 1;
+      runtime.phaseData.touchSink = sink;
+      runtime.phaseData.touchIas = ac.iasKts;
+      runtime.holdAccumS = 0;
+    }
+    if (settleNeed > 0 && runtime.holdAccumS < settleNeed) {
+      runtime.holdAccumS += dt;
+      setObj(
+        runtime,
+        "landing",
+        0.75 + 0.25 * (runtime.holdAccumS / settleNeed),
+        false,
+        `Stay down — ${runtime.holdAccumS.toFixed(1)}/${settleNeed.toFixed(1)}s`,
+      );
+      const hdgErr = headingDiff(ac.headingTrueDeg, rwy);
+      runtime.cues = [
+        {
+          id: "ld",
+          severity: Math.abs(hdgErr) > 10 ? "hint" : "info",
+          message:
+            hdgErr < -8
+              ? `On the paint. Rudder right (E) to 060 — a left crab will roll you onto the grass. ${runtime.holdAccumS.toFixed(1)}/${settleNeed.toFixed(1)}s.`
+              : hdgErr > 8
+                ? `On the paint. Rudder left (Q) to 060 so the wheels stay on the strip. ${runtime.holdAccumS.toFixed(1)}/${settleNeed.toFixed(1)}s.`
+                : (runtime.phaseData.bounced ?? 0)
+                  ? `Good, you're down again. Hold the flare and keep power low — ${runtime.holdAccumS.toFixed(1)}/${settleNeed.toFixed(1)}s.`
+                  : `On the runway. Keep it there — hold the flare (S), power idle. ${runtime.holdAccumS.toFixed(1)}/${settleNeed.toFixed(1)}s.`,
+        },
+      ];
+      runtime.score = Math.max(runtime.score, 88);
+      return runtime;
+    }
+    if ((runtime.phaseData.rolledOff ?? 0) && !onPaintedRunway(alongM, rightM)) {
+      fail(
+        runtime,
+        "You rolled off the paint after a good touch. After touchdown, rudder to 060 — the crab that held the centreline in the air will take you sideways on the ground.",
+      );
+      return runtime;
+    }
+    const touchIas = runtime.phaseData.touchIas ?? ac.iasKts;
+    const approachIas = Math.max(runtime.phaseData.shortFinalPeakIas ?? 0, runtime.phaseData.finalPeakIas ?? 0, touchIas);
+    const fast = touchIas > 85 || approachIas > 95;
     runtime.score = flared ? 100 : 92;
+    if (fast) runtime.score = Math.min(runtime.score, 88);
+    if (runtime.phaseData.bounced) runtime.score = Math.min(runtime.score, 90);
+    const speedNote = fast
+      ? ` Approach was fast (${Math.round(Math.max(touchIas, approachIas))} kt). Next time: once you are level at 1100 ft, ease power. Keep reducing toward idle or about 10% on final so you can hold the descent attitude without the speed rising.`
+      : "";
+    const bounceNote = runtime.phaseData.firmTouch
+      ? ` First touch was firm (${Math.round(runtime.phaseData.touchSink ?? useSink)} fpm) — you recovered. Next time flare a little earlier.`
+      : runtime.phaseData.bounced
+        ? " You bounced, then settled — next time hold the flare a little longer."
+        : "";
     pass(
       runtime,
-      `On the runway — ${Math.round(sink)} fpm. ${flared ? "Nice flare." : "Next time ease S to flare."} Score ${runtime.score}.`,
+      `On the runway — ${Math.round(useSink)} fpm. ${flared ? "Nice flare." : "Next time ease S to flare."}${bounceNote} Score ${runtime.score}.${speedNote}`,
     );
     return runtime;
   }

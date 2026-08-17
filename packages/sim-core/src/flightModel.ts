@@ -79,6 +79,10 @@ export function createInitialAircraft(options?: {
     rpm: onGround ? 0 : 2200,
     fuelFraction: 0.75,
     onGround,
+    justContacted: false,
+    contactSinkFpm: undefined,
+    pendingHopFt: undefined,
+    groundTrackDeg: undefined,
     stallWarning: false,
     alphaRad: 0.04,
     iasKts,
@@ -229,6 +233,9 @@ export function stepSim(world: SimWorld, dt = SIM_DT): void {
 
   const groundFt = world.config.groundElevMslM * M_TO_FT;
   const arriving = !ac.onGround && world.config.groundEnabled && alt <= groundFt + 1.5;
+  const inboundSinkFpm = arriving ? Math.max(0, -vsFpm) : 0;
+  const queuedHopFt = ac.pendingHopFt ?? 0;
+  ac.justContacted = false;
   if (world.config.groundEnabled && alt <= groundFt + 1.5) {
     alt = groundFt;
     onGround = true;
@@ -249,33 +256,78 @@ export function stepSim(world: SimWorld, dt = SIM_DT): void {
     tasMps = Math.max(0, tasMps + (thrustKtS - rollResist) * KTS_TO_MPS * dtClamped);
     if (c.brakes > 0.4) tasMps = Math.max(0, tasMps - 10 * KTS_TO_MPS * dtClamped);
     if (tasMps * MPS_TO_KTS < 8 && (c.throttle < 0.18 || c.brakes > 0.4)) tasMps = 0;
-    heading = wrapDeg360(heading + c.yaw * 38 * dtClamped * (ias < 25 ? 1 : 0.22));
+    // Rudder steers the rollout path, not just the nose. Authority stays useful
+    // at landing speed (the old 0.22 factor made E feel dead above 25 kt).
+    const yawAuth = ias < 25 ? 1 : ias < 55 ? 0.75 : 0.5;
+    const yawRate = c.yaw * 44 * yawAuth;
+    heading = wrapDeg360(heading + yawRate * dtClamped);
+    let trackDeg = ac.groundTrackDeg;
+    if (arriving) {
+      const trkSpd = Math.hypot(ac.velocity.x, ac.velocity.z);
+      trackDeg = trkSpd > 4 ? wrapDeg360(Math.atan2(ac.velocity.x, ac.velocity.z) * RAD2DEG) : heading;
+    }
+    if (trackDeg != null && ias > 10) {
+      trackDeg = wrapDeg360(trackDeg + yawRate * dtClamped);
+      if (Math.abs(c.yaw) < 0.18) {
+        let align = trackDeg - heading;
+        if (align > 180) align -= 360;
+        if (align < -180) align += 360;
+        heading = wrapDeg360(heading + clamp(align, -6 * dtClamped, 6 * dtClamped));
+      }
+    } else {
+      trackDeg = undefined;
+    }
+    ac.groundTrackDeg = trackDeg;
 
-    // Liftoff only on a powered takeoff roll — not a flare. Otherwise landings bounce forever.
+    // Firm arrivals at flying speed bounce on the next step so contact is visible
+    // and the lesson can score it. Gentle landings and hard crashes stay down.
     const liftOffIas = tasMps * Math.sqrt(sigma) * MPS_TO_KTS;
-    const takingOff = !arriving && liftOffIas > 55 && c.pitch > 0.22 && c.throttle > 0.5;
+    if (arriving) {
+      ac.justContacted = true;
+      ac.contactSinkFpm = inboundSinkFpm;
+      if (inboundSinkFpm > 380 && inboundSinkFpm < 1200 && liftOffIas > 50 && c.throttle < 0.7) {
+        ac.pendingHopFt = clamp((inboundSinkFpm - 250) / 28, 6, 22);
+      } else {
+        ac.pendingHopFt = undefined;
+      }
+    } else if (queuedHopFt > 0) {
+      onGround = false;
+      ac.pendingHopFt = undefined;
+      ac.groundTrackDeg = undefined;
+      alt = groundFt + queuedHopFt;
+      gammaDeg = clamp(queuedHopFt * 0.35, 3, 9);
+      vsFpm = queuedHopFt * 22;
+      pitchDeg = Math.max(pitchDeg, 5);
+    }
+    const takingOff = onGround && !arriving && liftOffIas > 55 && c.pitch > 0.22 && c.throttle > 0.5;
     if (takingOff) {
       onGround = false;
+      ac.pendingHopFt = undefined;
+      ac.groundTrackDeg = undefined;
       alt = groundFt + 2;
       gammaDeg = Math.max(1.5, pitchDeg * 0.35);
     }
   } else if (!world.config.groundEnabled || alt > groundFt + 1.5) {
     onGround = false;
+    ac.pendingHopFt = undefined;
+    ac.groundTrackDeg = undefined;
   }
 
   const iasOut = onGround
     ? clamp(tasMps * Math.sqrt(sigma) * MPS_TO_KTS, 0, 180)
     : ias;
 
+  const pathHdg = onGround && ac.groundTrackDeg != null ? ac.groundTrackDeg : heading;
+  const pathRad = pathHdg * DEG2RAD;
   const hdgRad = heading * DEG2RAD;
   const windKts = world.config.wind.speedKts;
   const windTo = (world.config.wind.fromDegTrue + 180) * DEG2RAD;
   const windX = Math.sin(windTo) * windKts * KTS_TO_MPS;
   const windZ = Math.cos(windTo) * windKts * KTS_TO_MPS;
-  const airVx = Math.sin(hdgRad) * tasMps;
-  const airVz = Math.cos(hdgRad) * tasMps;
+  const airVx = Math.sin(pathRad) * tasMps;
+  const airVz = Math.cos(pathRad) * tasMps;
   const vy = tasMps * Math.sin(gammaDeg * DEG2RAD);
-  // On the ground the wheels constrain you to the heading — do not slide with the wind.
+  // Airborne: heading + wind. Rollout: along the captured track, not a snapped heading.
   const vx = airVx + (onGround ? 0 : windX);
   const vz = airVz + (onGround ? 0 : windZ);
 

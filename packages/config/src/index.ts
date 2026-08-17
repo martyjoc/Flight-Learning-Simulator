@@ -49,10 +49,10 @@ export const SIM_HZ = 50;
 export const SIM_DT = 1 / SIM_HZ;
 
 /** App / content versioning for debug banner. */
-export const APP_VERSION = "0.4.0-circuit";
+export const APP_VERSION = "0.6.0-gps";
 
 /** Short content stamp (lessons + YPJT geometry), not a git hash. */
-export const CONTENT_HASH = "m0-m4-ypjt";
+export const CONTENT_HASH = "m0-m4-gps";
 
 /** Disclaimer copy version — bump when legal text changes. */
 export const DISCLAIMER_VERSION = "2026-08-12";

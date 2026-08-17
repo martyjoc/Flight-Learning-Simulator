@@ -1,13 +1,15 @@
 import { describe, expect, it } from "vitest";
 import {
+  courseForLesson,
   createInitialAircraft,
   createSimWorld,
+  hoopNormal,
   positionOnCircuit,
   setControls,
   stepSim,
   type SimSnapshot,
 } from "@fls/sim-core";
-import { M1_L01, M1_PROF, M2_L01, M2_L03, M3_L01, M3_L02, M3_L05 } from "./catalog.js";
+import { M1_L01, M1_PROF, M2_L01, M2_L03, M3_L01, M3_L02, M3_L04, M3_L05, M4_L01, M4_L02, M4_L04, M4_PROF, SB_HOOPS_BRONZE, SB_HOOPS_SILVER } from "./catalog.js";
 import { baseCue, downwindCue, finalCue } from "./circuitCoach.js";
 import { createLessonRuntime, updateLesson } from "./flightRuntime.js";
 
@@ -226,6 +228,72 @@ describe("circuit coach language", () => {
     expect(cue.message).toMatch(/right of the centreline/);
   });
 
+  it("M3-L02 does not pass until the last ring", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        altMslFt: 1100,
+        iasKts: 80,
+        headingTrueDeg: 60,
+        xM: M3_L02.initial.xM,
+        zM: M3_L02.initial.zM,
+      }),
+      groundEnabled: false,
+    });
+    let runtime = createLessonRuntime(M3_L02);
+    const course = courseForLesson("M3-L02")!;
+    for (const hoop of course.hoops.slice(0, -1)) {
+      const n = hoopNormal(hoop);
+      world.aircraft.position = {
+        x: hoop.position.x - n.x * 50,
+        y: hoop.position.y,
+        z: hoop.position.z - n.z * 50,
+      };
+      world.aircraft.altMslFt = hoop.position.y / 0.3048;
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+      world.aircraft.position = {
+        x: hoop.position.x + n.x * 50,
+        y: hoop.position.y,
+        z: hoop.position.z + n.z * 50,
+      };
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("running");
+  });
+
+  it("M3-L02 passes the lesson when you fly through all rings", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        altMslFt: 400,
+        iasKts: 80,
+        headingTrueDeg: 60,
+        xM: M3_L02.initial.xM,
+        zM: M3_L02.initial.zM,
+      }),
+      groundEnabled: false,
+    });
+    setControls(world, { throttle: 0.88, pitch: 0 });
+    let runtime = createLessonRuntime(M3_L02);
+    const course = courseForLesson("M3-L02")!;
+    for (const hoop of course.hoops) {
+      const n = hoopNormal(hoop);
+      world.aircraft.position = {
+        x: hoop.position.x - n.x * 50,
+        y: hoop.position.y,
+        z: hoop.position.z - n.z * 50,
+      };
+      world.aircraft.altMslFt = hoop.position.y / 0.3048;
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+      world.aircraft.position = {
+        x: hoop.position.x + n.x * 50,
+        y: hoop.position.y,
+        z: hoop.position.z + n.z * 50,
+      };
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("passed");
+    expect(runtime.objectives.every((o) => o.complete)).toBe(true);
+  });
+
   it("M3-L02 can complete downwind without flying 2 km outbound", () => {
     const pos = positionOnCircuit(0, -1100);
     const world = createSimWorld({
@@ -241,10 +309,365 @@ describe("circuit coach language", () => {
     setControls(world, { throttle: 0.62, pitch: 0 });
     let runtime = createLessonRuntime(M3_L02);
     runtime.phase = 4;
+    runtime.phaseData.nextHoop = courseForLesson("M3-L02")!.hoops.length;
+    runtime.phaseData.courseDone = 1;
     for (let i = 0; i < 50 * 6; i++) {
       runtime = updateLesson(runtime, snapOf(world), 0.02);
     }
     expect(runtime.status).toBe("passed");
+  });
+
+  it("M4-L04 does not fail a good on-paint touch that then rolls onto the grass", () => {
+    const pos = positionOnCircuit(0, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 50,
+        headingTrueDeg: 50,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(M4_L04);
+    runtime.phase = 7;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.lastVs = -160;
+    runtime.elapsedS = 5;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    const grass = positionOnCircuit(40, -35);
+    world.aircraft.position.x = grass.x;
+    world.aircraft.position.z = grass.z;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    expect(runtime.cues[0]?.message ?? "").toMatch(/rudder|060|grass/i);
+  });
+
+  it("M3-L04 does not pass on first touch — it waits a couple of seconds", () => {
+    const pos = positionOnCircuit(0, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 55,
+        headingTrueDeg: 60,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(M3_L04);
+    runtime.phase = 7;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.lastVs = -372;
+    runtime.elapsedS = 5;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    expect(runtime.cues[0]?.message ?? "").toMatch(/stay|runway|flare/i);
+    for (let i = 0; i < 50 * 3; i++) {
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("passed");
+  });
+
+  it("M3-L04 a firm arrival on the numbers is recoverable, not an instant fail", () => {
+    const pos = positionOnCircuit(-400, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 62,
+        headingTrueDeg: 60,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    world.aircraft.justContacted = true;
+    world.aircraft.contactSinkFpm = 641;
+    let runtime = createLessonRuntime(M3_L04);
+    runtime.phase = 6;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.lastVs = -641;
+    runtime.elapsedS = 5;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    expect(runtime.phase).toBe(7);
+    expect(runtime.cues[0]?.message ?? "").toMatch(/firm|bounce|go around/i);
+  });
+
+  it("a firm arrival near the far end with no runway left still fails", () => {
+    const pos = positionOnCircuit(600, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 62,
+        headingTrueDeg: 60,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(M3_L04);
+    runtime.phase = 7;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.lastVs = -641;
+    runtime.elapsedS = 5;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("failed");
+    expect(runtime.cues[0]?.message ?? "").toMatch(/firm|runway left/i);
+  });
+
+  it("a go-around after a firm bounce is not scored as a balloon", () => {
+    const pos = positionOnCircuit(-400, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: false,
+        altMslFt: 160,
+        iasKts: 72,
+        headingTrueDeg: 60,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    world.aircraft.vsFpm = 350;
+    setControls(world, { throttle: 0.9, pitch: 0.35 });
+    let runtime = createLessonRuntime(M4_L04);
+    runtime.phase = 7;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.touched = 1;
+    runtime.phaseData.firmTouch = 1;
+    runtime.phaseData.bounced = 1;
+    runtime.elapsedS = 8;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    expect(runtime.cues[0]?.message ?? "").toMatch(/go-around|go around/i);
+  });
+
+  it("M4-L04 a firm arrival on the numbers is recoverable, not an instant fail", () => {
+    const pos = positionOnCircuit(-400, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 62,
+        headingTrueDeg: 60,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(M4_L04);
+    runtime.phase = 7;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.lastVs = -641;
+    runtime.elapsedS = 5;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    expect(runtime.cues[0]?.message ?? "").toMatch(/firm|bounce|go around/i);
+  });
+
+  it("M4-L04 waits after touchdown like the settle-landing lesson", () => {
+    const pos = positionOnCircuit(0, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 55,
+        headingTrueDeg: 60,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(M4_L04);
+    runtime.phase = 7;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.lastVs = -180;
+    runtime.elapsedS = 5;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    for (let i = 0; i < 50 * 5; i++) {
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("passed");
+  });
+
+  it("M4-L02 does not pass on first touch — it waits to see a bounce", () => {
+    const pos = positionOnCircuit(0, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 55,
+        headingTrueDeg: 60,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(M4_L02);
+    runtime.phase = 7;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.lastVs = -180;
+    runtime.elapsedS = 5;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    expect(runtime.phaseData.touched).toBe(1);
+
+    world.aircraft.onGround = false;
+    world.aircraft.altMslFt = 108;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    expect(runtime.phaseData.bounced).toBe(1);
+
+    world.aircraft.onGround = true;
+    world.aircraft.altMslFt = 99;
+    runtime.phaseData.lastVs = -160;
+    for (let i = 0; i < 50 * 5; i++) {
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("passed");
+    expect(runtime.cues[0]?.message ?? "").toMatch(/bounc/i);
+  });
+
+  it("M4-L01 does not pass until the second go-around ring", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        altMslFt: 600,
+        iasKts: 80,
+        headingTrueDeg: 60,
+        xM: M4_L01.initial.xM,
+        zM: M4_L01.initial.zM,
+      }),
+      groundEnabled: false,
+    });
+    setControls(world, { throttle: 0.9, pitch: 0.2 });
+    let runtime = createLessonRuntime(M4_L01);
+    for (let i = 0; i < 50 * 5; i++) {
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("running");
+
+    const course = courseForLesson("M4-L01")!;
+    for (const hoop of course.hoops) {
+      const n = hoopNormal(hoop);
+      world.aircraft.position = {
+        x: hoop.position.x - n.x * 40,
+        y: hoop.position.y,
+        z: hoop.position.z - n.z * 40,
+      };
+      world.aircraft.altMslFt = hoop.position.y / 0.3048;
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+      world.aircraft.position = {
+        x: hoop.position.x + n.x * 40,
+        y: hoop.position.y,
+        z: hoop.position.z + n.z * 40,
+      };
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("passed");
+  });
+
+  it("M4-PROF does not score a go-around climb as a fast landing approach", () => {
+    const pos = positionOnCircuit(-200, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 61,
+        headingTrueDeg: 60,
+        pitchDeg: 4,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(M4_PROF);
+    runtime.phase = 7;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.gaDone = 1;
+    runtime.phaseData.lastVs = -239;
+    runtime.phaseData.finalPeakIas = 78;
+    runtime.phaseData.shortFinalPeakIas = 74;
+    runtime.elapsedS = 8;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    for (let i = 0; i < 50 * 5; i++) {
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("passed");
+    expect(runtime.cues[0]?.message ?? "").not.toMatch(/fast/i);
+    expect(runtime.cues[0]?.message ?? "").toMatch(/239|flare/i);
+    expect(runtime.score).toBeGreaterThan(88);
+  });
+
+  it("M4-PROF go-around speed is discarded when the circuit starts", () => {
+    const pos = positionOnCircuit(-800, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        altMslFt: 620,
+        iasKts: 101,
+        headingTrueDeg: 60,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundEnabled: false,
+    });
+    world.aircraft.vsFpm = 400;
+    setControls(world, { throttle: 1, pitch: 0.3 });
+    let runtime = createLessonRuntime(M4_PROF);
+    runtime.phase = 6;
+    runtime.holdAccumS = 4;
+    runtime.elapsedS = 6;
+    runtime.phaseData.nextHoop = 99;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.phaseData.gaDone).toBe(1);
+    expect(runtime.phase).toBe(2);
+    expect(runtime.phaseData.finalPeakIas ?? 0).toBe(0);
+    expect(runtime.phaseData.shortFinalPeakIas ?? 0).toBe(0);
+  });
+
+  it("a fast landing still passes but coaches power reduction", () => {
+    const pos = positionOnCircuit(0, 0);
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 102,
+        headingTrueDeg: 60,
+        xM: pos.x,
+        zM: pos.z,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(M3_L05);
+    runtime.phase = 7;
+    runtime.phaseData.airborne = 1;
+    runtime.phaseData.lastVs = -180;
+    runtime.phaseData.shortFinalPeakIas = 108;
+    runtime.elapsedS = 5;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("running");
+    for (let i = 0; i < 50 * 3; i++) {
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("passed");
+    expect(runtime.cues[0]?.message ?? "").toMatch(/fast|1100|power/i);
   });
 
   it("M3-L05 landing on the grass (30 m right) fails", () => {
@@ -269,5 +692,81 @@ describe("circuit coach language", () => {
     runtime = updateLesson(runtime, snapOf(world), 0.02);
     expect(runtime.status).toBe("failed");
     expect(runtime.cues[0]?.message ?? "").toMatch(/LAT|grey runway/);
+  });
+});
+
+describe("hoop course lesson", () => {
+  it("passes bronze when the aircraft flies through every ring", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        altMslFt: SB_HOOPS_BRONZE.initial.altMslFt,
+        iasKts: 95,
+        headingTrueDeg: 0,
+        xM: SB_HOOPS_BRONZE.initial.xM,
+        zM: SB_HOOPS_BRONZE.initial.zM,
+      }),
+      groundEnabled: false,
+    });
+    let runtime = createLessonRuntime(SB_HOOPS_BRONZE);
+    const course = courseForLesson("SB-hoops-bronze")!;
+    for (const hoop of course.hoops) {
+      const n = hoopNormal(hoop);
+      world.aircraft.position = {
+        x: hoop.position.x - n.x * 40,
+        y: hoop.position.y,
+        z: hoop.position.z - n.z * 40,
+      };
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+      world.aircraft.position = {
+        x: hoop.position.x + n.x * 40,
+        y: hoop.position.y,
+        z: hoop.position.z + n.z * 40,
+      };
+      runtime = updateLesson(runtime, snapOf(world), 0.02);
+    }
+    expect(runtime.status).toBe("passed");
+    expect(runtime.score).toBeGreaterThanOrEqual(85);
+  });
+
+  it("SB-hoops-silver still fails if you land — it is a height course, not a circuit", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 40,
+        headingTrueDeg: 0,
+        xM: 3200,
+        zM: 1500,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(SB_HOOPS_SILVER);
+    runtime.phaseData.airborne = 1;
+    runtime.elapsedS = 20;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("failed");
+    expect(runtime.cues[0]?.message ?? "").toMatch(/hit the ground|stay at height/i);
+  });
+
+  it("SB-hoops-bronze still fails if you land in the practice area", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 40,
+        headingTrueDeg: 0,
+        xM: 2200,
+        zM: 1800,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    let runtime = createLessonRuntime(SB_HOOPS_BRONZE);
+    runtime.phaseData.airborne = 1;
+    runtime.elapsedS = 20;
+    runtime = updateLesson(runtime, snapOf(world), 0.02);
+    expect(runtime.status).toBe("failed");
+    expect(runtime.cues[0]?.message ?? "").toMatch(/hit the ground|stay at height/i);
   });
 });

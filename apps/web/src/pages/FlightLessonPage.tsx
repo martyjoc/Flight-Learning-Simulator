@@ -11,15 +11,21 @@ import {
   type LessonRuntime,
 } from "@fls/lesson-engine";
 import {
+  courseForLesson,
+  createCourseTracker,
   createInitialAircraft,
   createSimWorld,
   enuAlongRight,
+  hoopNavHint,
   setControls,
+  stepCourseTracker,
   stepSim,
+  type CourseTracker,
   type SimWorld,
 } from "@fls/sim-core";
 import { recordLessonResult, type ProgressState } from "@fls/progress";
 import { FlightScene } from "../flight/FlightScene";
+import { HoopMovingMap } from "../flight/HoopMovingMap";
 import { StallHorn } from "../flight/StallHorn";
 
 interface Props {
@@ -41,6 +47,7 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
   const lessonRef = useRef<LessonRuntime | null>(null);
   const inputRef = useRef<KeyboardMouseInput | null>(null);
   const hornRef = useRef<StallHorn | null>(null);
+  const courseTrackerRef = useRef<CourseTracker | null>(null);
   const pausedRef = useRef(true);
   const briefingRef = useRef(true);
   const terminalPublishedRef = useRef(false);
@@ -58,6 +65,24 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     stall: false,
     rwyLat: 0,
     rwyAlong: 0,
+    hoopName: "",
+    hoopDistM: 0,
+    hoopRelDeg: 0,
+    hoopAltFt: 0,
+    hoopPassed: 0,
+    hoopTotal: 0,
+    hoopNext: 0,
+    hoopLamp: "off" as HoopLamp,
+    hoop2Name: "",
+    hoop2DistM: 0,
+    hoop2RelDeg: 0,
+    hoopOwnX: 0,
+    hoopOwnZ: 0,
+    hoopNextX: 0,
+    hoopNextZ: 0,
+    hoopAfterX: 0,
+    hoopAfterZ: 0,
+    hoopHasAfter: false,
   });
 
   const bootstrapWorld = useCallback(() => {
@@ -99,9 +124,18 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const scene = new FlightScene(canvas, {
-      ghostCircuit: def.id === "M3-L02" || def.id === "M3-L03" || def.id === "M3-L04",
-    });
+    const course = courseForLesson(def.id);
+    courseTrackerRef.current = course ? createCourseTracker(course) : null;
+    if (course) {
+      setHud((h) => ({
+        ...h,
+        hoopTotal: course.hoops.length,
+        hoopName: course.hoops[0]?.name ?? "",
+        hoopNext: 0,
+        hoopPassed: 0,
+      }));
+    }
+    const scene = new FlightScene(canvas, { course });
     sceneRef.current = scene;
     const world = bootstrapWorld();
     if (!world) return;
@@ -119,9 +153,10 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     let last = performance.now();
     let raf = 0;
     let hudFrame = 0;
+    const hoopLampHold = { mode: "off" as HoopLamp, until: 0 };
     terminalPublishedRef.current = false;
 
-    const publishLessonUi = (w: SimWorld, runtime: LessonRuntime) => {
+    const publishLessonUi = (w: SimWorld, runtime: LessonRuntime, atMs = performance.now()) => {
       setHud({
         alt: w.aircraft.altMslFt,
         ias: w.aircraft.iasKts,
@@ -135,6 +170,12 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
           const r = enuAlongRight(w.aircraft.position.x, w.aircraft.position.z, 60);
           return { rwyLat: r.rightM, rwyAlong: r.alongM };
         })(),
+        ...hoopHudFromTracker(
+          courseTrackerRef.current,
+          w.aircraft.position,
+          w.aircraft.headingTrueDeg,
+          hoopLampAt(hoopLampHold, atMs, courseTrackerRef.current, w.aircraft.position),
+        ),
       });
       setLesson({
         ...runtime,
@@ -154,6 +195,9 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
         if (pausedRef.current || briefingRef.current) {
           horn.setActive(false);
           scene.syncAircraft(worldRef.current!.aircraft);
+          if (courseTrackerRef.current) {
+            scene.syncHoops(courseTrackerRef.current, worldRef.current!.aircraft);
+          }
           scene.render();
           return;
         }
@@ -176,11 +220,22 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
           if (lessonRef.current) {
             lessonRef.current = updateLesson(lessonRef.current, snap, SIM_DT);
           }
+          if (courseTrackerRef.current) {
+            const ev = stepCourseTracker(courseTrackerRef.current, w.aircraft.position);
+            if (ev) {
+              hoopLampHold.mode = ev.type === "pass" ? "pass" : "miss";
+              hoopLampHold.until = now + 1400;
+              if (lessonRef.current) publishLessonUi(w, lessonRef.current, now);
+            }
+          }
           acc -= SIM_DT;
           steps++;
         }
 
         scene.syncAircraft(w.aircraft);
+        if (courseTrackerRef.current) {
+          scene.syncHoops(courseTrackerRef.current, w.aircraft);
+        }
         scene.render();
         const muted = typeof localStorage !== "undefined" && localStorage.getItem("fls-mute-audio") === "1";
         horn.setActive(w.aircraft.stallWarning && !muted);
@@ -292,7 +347,12 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
   function resetLesson() {
     const world = bootstrapWorld();
     if (!world || !def) return;
+    const course = courseForLesson(def.id);
+    courseTrackerRef.current = course ? createCourseTracker(course) : null;
     sceneRef.current?.syncAircraft(world.aircraft);
+    if (courseTrackerRef.current) {
+      sceneRef.current?.syncHoops(courseTrackerRef.current, world.aircraft);
+    }
     inputRef.current?.setThrottle(def.initial.throttle);
     briefingRef.current = true;
     terminalPublishedRef.current = false;
@@ -310,6 +370,24 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
       stall: false,
       rwyLat: 0,
       rwyAlong: 0,
+      hoopName: "",
+      hoopDistM: 0,
+      hoopRelDeg: 0,
+      hoopAltFt: 0,
+      hoopPassed: 0,
+      hoopTotal: courseTrackerRef.current?.course.hoops.length ?? 0,
+      hoopNext: 0,
+      hoopLamp: "off",
+      hoop2Name: "",
+      hoop2DistM: 0,
+      hoop2RelDeg: 0,
+      hoopOwnX: world.aircraft.position.x,
+      hoopOwnZ: world.aircraft.position.z,
+      hoopNextX: 0,
+      hoopNextZ: 0,
+      hoopAfterX: 0,
+      hoopAfterZ: 0,
+      hoopHasAfter: false,
     });
   }
 
@@ -403,6 +481,36 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
             </div>
           </div>
           <div className="hud-panel coach">
+            {hud.hoopTotal > 0 && (
+              <div className="hoop-nav-row">
+                <div
+                  className="hoop-lights"
+                  role="status"
+                  aria-live="polite"
+                  aria-label={hoopLampLabel(hud.hoopLamp)}
+                  title={hoopLampLabel(hud.hoopLamp)}
+                >
+                  <span className={`hoop-lamp red ${hud.hoopLamp === "miss" ? "on" : ""}`} />
+                  <span className={`hoop-lamp amber ${hud.hoopLamp === "approach" ? "on" : ""}`} />
+                  <span className={`hoop-lamp green ${hud.hoopLamp === "pass" ? "on" : ""}`} />
+                </div>
+                <p className={`cue ${Math.abs(hud.hoopRelDeg) > 25 ? "hint" : "info"} hoop-nav`}>
+                  <span className="hoop-nav-label">
+                    Ring {Math.min(hud.hoopNext + 1, hud.hoopTotal)}/{hud.hoopTotal}
+                    {hud.hoopPassed > 0 ? ` · ${hud.hoopPassed} through` : ""}
+                  </span>
+                  {hud.hoopName
+                    ? ` ${hud.hoopName} · ${formatHoopDist(hud.hoopDistM)} · ${formatHoopRel(hud.hoopRelDeg)} · ${formatHoopAlt(hud.hoopAltFt)}`
+                    : " Course complete"}
+                  {hud.hoop2Name ? (
+                    <span className="hoop-nav-then">
+                      {" "}
+                      Then {hud.hoop2Name} · {formatHoopDist(hud.hoop2DistM)} · {formatHoopRel(hud.hoop2RelDeg)}
+                    </span>
+                  ) : null}
+                </p>
+              </div>
+            )}
             {(def.mode === "circuit" || def.kind === "sandbox") && (
               <p className="cue info hud-legend">
                 LAT = left/right of the strip · TO 06 = along the runway to the numbers
@@ -421,7 +529,17 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
           </div>
         </div>
 
-        <div />
+        <div className="gps-map-slot">
+          {hud.hoopTotal > 0 && hud.hoopName ? (
+            <HoopMovingMap
+              ownX={hud.hoopOwnX}
+              ownZ={hud.hoopOwnZ}
+              headingTrueDeg={hud.hdg}
+              next={{ x: hud.hoopNextX, z: hud.hoopNextZ, name: hud.hoopName }}
+              after={hud.hoopHasAfter ? { x: hud.hoopAfterX, z: hud.hoopAfterZ, name: hud.hoop2Name } : null}
+            />
+          ) : null}
+        </div>
 
         <div className="hud-bottom">
           <div className="hud-panel objectives">
@@ -493,10 +611,9 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
             <h2>{lesson.status === "passed" ? "Lesson complete" : "Lesson ended"}</h2>
             <p>
               Score <strong>{lesson.score}</strong>
-              {lesson.status === "passed"
-                ? " — objective complete. Nice work."
-                : " — reset and try again; small corrections work best."}
+              {lesson.status === "passed" ? " — objective complete." : " — reset and try again."}
             </p>
+            {lesson.cues[0]?.message && <p className={`cue ${lesson.cues[0].severity}`}>{lesson.cues[0].message}</p>}
             <div className="actions">
               {lesson.status === "passed" && (
                 <button type="button" className="primary" onClick={() => navigate(`/lesson/${nextId}`)}>
@@ -548,4 +665,127 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
       )}
     </div>
   );
+}
+
+type HoopLamp = "off" | "approach" | "pass" | "miss";
+
+function hoopLampAt(
+  hold: { mode: HoopLamp; until: number },
+  now: number,
+  tracker: CourseTracker | null,
+  pos: { x: number; y: number; z: number },
+): HoopLamp {
+  if (now < hold.until && (hold.mode === "pass" || hold.mode === "miss")) return hold.mode;
+  const next = tracker?.course.hoops[tracker.nextIndex];
+  if (!next || !tracker) return "off";
+  const dist = hoopNavHint(next, pos, 0).distM;
+  return dist < 450 ? "approach" : "off";
+}
+
+function hoopLampLabel(lamp: HoopLamp): string {
+  if (lamp === "pass") return "Ring passed";
+  if (lamp === "miss") return "Ring missed";
+  if (lamp === "approach") return "Approaching ring";
+  return "No ring event";
+}
+
+type HoopHudBits = {
+  hoopName: string;
+  hoopDistM: number;
+  hoopRelDeg: number;
+  hoopAltFt: number;
+  hoopPassed: number;
+  hoopTotal: number;
+  hoopNext: number;
+  hoopLamp: HoopLamp;
+  hoop2Name: string;
+  hoop2DistM: number;
+  hoop2RelDeg: number;
+  hoopOwnX: number;
+  hoopOwnZ: number;
+  hoopNextX: number;
+  hoopNextZ: number;
+  hoopAfterX: number;
+  hoopAfterZ: number;
+  hoopHasAfter: boolean;
+};
+
+function emptyHoopHud(hoopLamp: HoopLamp, extras?: Partial<HoopHudBits>): HoopHudBits {
+  return {
+    hoopName: "",
+    hoopDistM: 0,
+    hoopRelDeg: 0,
+    hoopAltFt: 0,
+    hoopPassed: 0,
+    hoopTotal: 0,
+    hoopNext: 0,
+    hoopLamp,
+    hoop2Name: "",
+    hoop2DistM: 0,
+    hoop2RelDeg: 0,
+    hoopOwnX: 0,
+    hoopOwnZ: 0,
+    hoopNextX: 0,
+    hoopNextZ: 0,
+    hoopAfterX: 0,
+    hoopAfterZ: 0,
+    hoopHasAfter: false,
+    ...extras,
+  };
+}
+
+function hoopHudFromTracker(
+  tracker: CourseTracker | null,
+  pos: { x: number; y: number; z: number },
+  headingTrueDeg: number,
+  hoopLamp: HoopLamp = "off",
+): HoopHudBits {
+  if (!tracker) return emptyHoopHud(hoopLamp);
+  const next = tracker.course.hoops[tracker.nextIndex];
+  const after = tracker.course.hoops[tracker.nextIndex + 1];
+  if (!next) {
+    return emptyHoopHud(hoopLamp, {
+      hoopPassed: tracker.passedIds.length,
+      hoopTotal: tracker.course.hoops.length,
+      hoopNext: tracker.nextIndex,
+      hoopOwnX: pos.x,
+      hoopOwnZ: pos.z,
+    });
+  }
+  const hint = hoopNavHint(next, pos, headingTrueDeg);
+  const hint2 = after ? hoopNavHint(after, pos, headingTrueDeg) : null;
+  return {
+    hoopName: next.name,
+    hoopDistM: hint.distM,
+    hoopRelDeg: hint.relativeDeg,
+    hoopAltFt: hint.altDeltaFt,
+    hoopPassed: tracker.passedIds.length,
+    hoopTotal: tracker.course.hoops.length,
+    hoopNext: tracker.nextIndex,
+    hoopLamp,
+    hoop2Name: after?.name ?? "",
+    hoop2DistM: hint2?.distM ?? 0,
+    hoop2RelDeg: hint2?.relativeDeg ?? 0,
+    hoopOwnX: pos.x,
+    hoopOwnZ: pos.z,
+    hoopNextX: next.position.x,
+    hoopNextZ: next.position.z,
+    hoopAfterX: after?.position.x ?? 0,
+    hoopAfterZ: after?.position.z ?? 0,
+    hoopHasAfter: Boolean(after),
+  };
+}
+
+function formatHoopDist(m: number): string {
+  return m >= 1000 ? `${(m / 1000).toFixed(1)} km` : `${Math.round(m)} m`;
+}
+
+function formatHoopRel(deg: number): string {
+  if (Math.abs(deg) < 8) return "ahead";
+  return deg > 0 ? `${Math.round(deg)}° right` : `${Math.round(-deg)}° left`;
+}
+
+function formatHoopAlt(ft: number): string {
+  if (Math.abs(ft) < 40) return "level";
+  return ft > 0 ? `${Math.round(ft)} ft above` : `${Math.round(-ft)} ft below`;
 }

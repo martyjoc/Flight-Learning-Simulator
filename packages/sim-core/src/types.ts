@@ -63,6 +63,14 @@ export interface AircraftState {
   /** Fuel quantity fraction 0..1 */
   fuelFraction: number;
   onGround: boolean;
+  /** True for the step the wheels first meet the ground (even if a bounce is queued). */
+  justContacted?: boolean;
+  /** Sink at the last arrival, fpm, positive down. */
+  contactSinkFpm?: number;
+  /** Bounce height (ft AGL) to apply on the next ground step after a firm arrival. */
+  pendingHopFt?: number;
+  /** Rollout path (deg true). Set on touchdown from the airborne track; not a snap of heading. */
+  groundTrackDeg?: number;
   stallWarning: boolean;
   /** Angle of attack rad */
   alphaRad: number;

@@ -45,6 +45,25 @@ export function isLessonUnlocked(progress: ProgressLike | null | undefined, less
   if (lessonId === "SB-ypjt-circuits") {
     return isPassed(progress, "M3-L01") || isPassed(progress, "M3-PROF") || isModuleComplete(progress, "M3");
   }
+  if (lessonId === "SB-hoops-bronze") {
+    return (
+      isPassed(progress, "M1-L04") ||
+      isPassed(progress, "M1-L06") ||
+      isPassed(progress, "M1-PROF") ||
+      isModuleComplete(progress, "M1")
+    );
+  }
+  if (lessonId === "SB-hoops-silver") {
+    return isPassed(progress, "M3-L02") || isPassed(progress, "M3-PROF") || isModuleComplete(progress, "M3");
+  }
+  if (lessonId === "SB-hoops-gold") {
+    return (
+      isPassed(progress, "M3-L05") ||
+      isPassed(progress, "M3-PROF") ||
+      isPassed(progress, "M4-PROF") ||
+      isModuleComplete(progress, "M3")
+    );
+  }
 
   // First lesson always open
   if (!lesson.requires && !lesson.requiresAny?.length) return true;

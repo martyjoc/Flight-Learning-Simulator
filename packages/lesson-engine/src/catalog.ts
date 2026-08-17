@@ -550,9 +550,10 @@ export const M3_L02: FlightLessonDef = {
   requires: "M3-L01",
   briefing: [
     "You start just after takeoff, climbing on 060. Left-hand circuit.",
-    "Climb toward 1100 ft. Turn left to crosswind (~330°), then left to downwind (240°).",
-    "LAT on the HUD is left/right of the strip — downwind should be about 800–1400 m left (LAT 800L–1400L).",
-    "Hold 1100 ft ±150 on downwind for a few seconds. Back pressure (S) in the turns.",
+    "Five rings. Fly through all of them — the lesson does not finish early.",
+    "Ring 1 is ~3 km ahead at 1100 ft on 060. Climb to it; do not turn until you are through.",
+    "After each ring the next glow is ahead-left. Keep a little of your current heading, then left 90°.",
+    "Crosswind is 330°, then downwind 240° at about 1100 L. Do not cut back toward a ring you already passed.",
   ],
   initial: atRwy(600, 0, {
     altMslFt: 400,
@@ -588,10 +589,10 @@ export const M3_L03: FlightLessonDef = {
   estMinutes: 12,
   requires: "M3-L02",
   briefing: [
-    "You start on downwind, heading 240, at pattern height. A faint ribbon shows the teaching pattern.",
-    "LAT is how far left of the strip you are. TO 06 is how far along the runway you still have.",
-    "Stay on 240 until TO 06 is about 2 km past the numbers, then left to base (~150°) and final (060).",
-    "Pass: 5 seconds of stable final. You do not have to land this lesson.",
+    "You start on downwind at 1100 ft, heading 240. Reduce power a little and start a gentle descent.",
+    "Each ring is lower than the last (~3°). Hold that nose attitude through the turns so speed stays around 75–85 kt.",
+    "Stay on 240 through the first two rings, then left to 150° for base, then left to 060° for final.",
+    "Do not dive for a ring — if you are high, shallow the descent, do not push the nose down hard.",
   ],
   initial: atRwy(0, CIRCUIT.downwindIdealRightM, {
     altMslFt: 1100,
@@ -624,9 +625,11 @@ export const M3_L04: FlightLessonDef = {
   estMinutes: 12,
   requires: "M3-L03",
   briefing: [
-    "You start on a ~2 km final for 06. Keep LAT near CL, descend, then flare.",
+    "You start on a ~2 km final for 06. Three rings sit on the centreline — this is not a turning lesson.",
+    "Keep the wings nearly level. Descend through each ring (about 70–75 kt). A 10° heading change is enough if LAT drifts.",
     "Flare is hold-off: when low, ease S to check the sink — not a takeoff rotate.",
-    "Pass: on the grey runway, below about 450 fpm. Grass does not count. Brakes (B) after you land if you wish.",
+    "Pass: on the grey runway, below about 450 fpm, and stay down for a couple of seconds. Grass does not count.",
+    "If you arrive firm near the numbers it will bounce — hold the flare and settle, or go around. It will not fail you on the first hop if there is runway left.",
   ],
   initial: atRwy(CIRCUIT.finalGateAlongM, 0, {
     altMslFt: 620,
@@ -644,6 +647,7 @@ export const M3_L04: FlightLessonDef = {
     runwayHeadingDeg: 60,
     headingToleranceDeg: 24,
     maxTouchdownFpm: 450,
+    settleSeconds: 2.5,
     iasMinKts: 58,
     iasMaxKts: 100,
   },
@@ -660,8 +664,11 @@ export const M3_L05: FlightLessonDef = {
   requires: "M3-L04",
   briefing: [
     "One complete left-hand circuit: roll, rotate, climb, downwind at 1100 ft, base, final, land.",
+    "Once you reach 1100 ft, ease power. Keep reducing toward idle or about 10% on final so speed stays ~70–85 kt.",
     "LAT = left/right of the strip (downwind about 800L–1400L). TO 06 = along the runway.",
     "Stay on downwind until TO 06 is about 2 km past the numbers, then a ~2 km final. Grass does not count.",
+    "After touchdown stay on the paint for a couple of seconds — the landing is not done at first contact.",
+    "A firm arrival near the numbers will bounce — hold the flare and settle, or go around. It is not an instant fail if there is runway left.",
     "Headings: 060 / 330 / 240 / 150 / 060.",
   ],
   initial: atRwy(-450, 0, {
@@ -684,6 +691,7 @@ export const M3_L05: FlightLessonDef = {
     headingToleranceDeg: 28,
     altToleranceFt: 160,
     maxTouchdownFpm: 480,
+    settleSeconds: 2.5,
     iasMinKts: 60,
     iasMaxKts: 105,
   },
@@ -701,6 +709,8 @@ export const M3_PROF: FlightLessonDef = {
   briefing: [
     "Assist is off. One complete left-hand circuit to a landing below 380 fpm on the grey runway.",
     "LAT 800L–1400L on downwind. Stay out until TO 06 is ~2 km, then a stable final and a hold-off flare.",
+    "After touchdown stay on the paint for a couple of seconds.",
+    "A firm arrival near the numbers bounces — hold the flare and settle, or go around. It is not an instant fail if there is runway left.",
   ],
   initial: atRwy(-450, 0, {
     altMslFt: 99,
@@ -722,6 +732,7 @@ export const M3_PROF: FlightLessonDef = {
     headingToleranceDeg: 22,
     altToleranceFt: 120,
     maxTouchdownFpm: 380,
+    settleSeconds: 2.5,
     iasMinKts: 62,
     iasMaxKts: 98,
   },
@@ -740,7 +751,7 @@ export const M4_L01: FlightLessonDef = {
   requiresAny: ["M3-PROF", "M3-L04"],
   briefing: [
     "You are high and close on final. This approach is not one to land.",
-    "Decision: go around. Full power (Shift or 9), climb attitude (S), fly away through 500 ft.",
+    "Decision: go around. Full power (Shift or 9), climb attitude (S), fly through both rings — the second is the climb-away gate.",
     "Do not try to salvage the landing. If the wheels touch, the lesson fails.",
   ],
   initial: atRwy(-900, 0, {
@@ -775,7 +786,7 @@ export const M4_L02: FlightLessonDef = {
   briefing: [
     "You start just above the runway. Idle or near-idle, flare with S, and let it stay on the ground.",
     "If you bounce: hold the flare attitude, do not shove the nose down. Add a little power only if you balloon high.",
-    "Pass: a landing below about 420 fpm that does not fly off again.",
+    "The lesson waits a couple of seconds after first contact — it will not pass if you bounce back into the air.",
   ],
   initial: atRwy(-600, 0, {
     altMslFt: 220,
@@ -793,6 +804,7 @@ export const M4_L02: FlightLessonDef = {
     runwayHeadingDeg: 60,
     headingToleranceDeg: 22,
     maxTouchdownFpm: 420,
+    settleSeconds: 4,
     iasMinKts: 55,
     iasMaxKts: 95,
   },
@@ -827,7 +839,8 @@ export const M4_L04: FlightLessonDef = {
     "If you hold 060 the wind will keep pushing you right. Point left into wind (about 045–055) until LAT comes back toward CL.",
     "LAT is left/right of the paint — not how far you still have to the numbers (that is TO 06).",
     "When LAT is near CL, keep a little left heading so you do not drift off again. Flare is hold-off (S), power low.",
-    "Pass: on the grey runway, below 400 fpm. Grass does not count.",
+    "Just before or as you touch: rudder to 060 (E if the nose is left) so the wheels roll down the strip. On the ground they follow the nose, not the crab.",
+    "Pass: on the grey runway, below 400 fpm, and stay down for a couple of seconds — a bounce will not count yet.",
   ],
   initial: atRwy(-2400, 180, {
     altMslFt: 780,
@@ -848,6 +861,7 @@ export const M4_L04: FlightLessonDef = {
     runwayHeadingDeg: 60,
     headingToleranceDeg: 28,
     maxTouchdownFpm: 400,
+    settleSeconds: 4,
     iasMinKts: 58,
     iasMaxKts: 100,
   },
@@ -867,6 +881,7 @@ export const M4_PROF: FlightLessonDef = {
     "Part 2: fly a left-hand circuit at 1100 ft (060 / 330 / 240 / 150 / 060) and land on the grey runway.",
     "LAT = left/right of the strip. TO 06 = along it. Stay on downwind until TO 06 is ~2 km, then a ~2 km final.",
     "LAT must come back to CL. Grass does not count. There is a little wind.",
+    "After touchdown stay on the paint for a few seconds — a bounce or a roll-off will not count as done yet.",
   ],
   initial: atRwy(-800, 0, {
     altMslFt: 500,
@@ -889,6 +904,7 @@ export const M4_PROF: FlightLessonDef = {
     headingToleranceDeg: 24,
     altToleranceFt: 130,
     maxTouchdownFpm: 380,
+    settleSeconds: 4,
     iasMinKts: 62,
     iasMaxKts: 98,
   },
@@ -905,7 +921,7 @@ export const SB_CIRCUITS: FlightLessonDef = {
   requires: "M3-L01",
   requiresAny: ["M3-L01", "M3-PROF"],
   briefing: [
-    "Sandbox on runway 06. Fly circuits at your own pace.",
+    "Sandbox on runway 06. Fly circuits at your own pace. Rings mark the teaching pattern and loop after short final.",
     "LAT is left/right of the strip; TO 06 is along it. Downwind ~1100 L, extend to ~2 km, then land on the grey paint.",
     "To land: idle or low power, line up 060, flare is hold-off (S), keep power low so it stays down.",
     "Pattern height 1100 ft. Left hand. Reset puts you back on the numbers.",
@@ -929,6 +945,115 @@ export const SB_CIRCUITS: FlightLessonDef = {
   },
 };
 
+export const SB_HOOPS_BRONZE: FlightLessonDef = {
+  id: "SB-hoops-bronze",
+  moduleId: "SB",
+  title: "Hoop Course · Bronze",
+  kind: "sandbox",
+  mode: "course",
+  summary: "A 2 km box of wide glowing rings north-east of the field. Fly through each one.",
+  estMinutes: 10,
+  requires: "M1-L04",
+  requiresAny: ["M1-L04", "M1-PROF", "M1-L06"],
+  briefing: [
+    "This is a navigation game, not a scored circuit. Wide rings mark a left-hand box.",
+    "Each ring sits after a corner on the new heading. The next glow is ahead-left — do not turn 90° the instant you go through.",
+    "Keep a little of your current heading, then left. Legs are about 2 km.",
+    "Pass: fly through at least 3 of the 4 rings. Missing one still advances you to the next.",
+  ],
+  initial: {
+    ...flightInit({ altMslFt: 2500, iasKts: 95, throttle: 0.65, stabilityAssist: 0.1, headingTrueDeg: 0 }),
+    xM: 3200,
+    zM: 500,
+  },
+  hardFailAltFt: 1800,
+  params: {
+    courseId: "SB-hoops-bronze",
+    allowGround: true,
+    targetAltMslFt: 2500,
+    patternAltMslFt: 2500,
+    altToleranceFt: 400,
+    iasMinKts: 70,
+    iasMaxKts: 130,
+  },
+};
+
+export const SB_HOOPS_SILVER: FlightLessonDef = {
+  id: "SB-hoops-silver",
+  moduleId: "SB",
+  title: "Hoop Course · Silver",
+  kind: "sandbox",
+  mode: "course",
+  summary: "Reversing turns — left and right 90s at 2500 ft in the practice area.",
+  estMinutes: 12,
+  requires: "M3-L02",
+  requiresAny: ["M3-L02", "M3-PROF"],
+  briefing: [
+    "This is not the circuit. The modules are all left-hand — silver asks for left AND right 90° turns.",
+    "Stay near 2500 ft and about 90 kt. After a left turn the next ring is ahead-left; after a right, ahead-right.",
+    "Do not keep turning the same way. Two lefts, then two rights, then a left.",
+    "The GPS inset (track-up, like a 172 moving map) shows the next two rings if you lose the glow.",
+    "Pass: clean through at least 5 of the 6 rings. A miss still counts you onward.",
+  ],
+  initial: {
+    ...flightInit({ altMslFt: 2500, iasKts: 95, throttle: 0.65, stabilityAssist: 0.08, headingTrueDeg: 0 }),
+    xM: 3200,
+    zM: 550,
+  },
+  hardFailAltFt: 1800,
+  params: {
+    courseId: "SB-hoops-silver",
+    allowGround: true,
+    targetAltMslFt: 2500,
+    patternAltMslFt: 2500,
+    altToleranceFt: 400,
+    iasMinKts: 70,
+    iasMaxKts: 125,
+  },
+};
+
+export const SB_HOOPS_GOLD: FlightLessonDef = {
+  id: "SB-hoops-gold",
+  moduleId: "SB",
+  title: "Hoop Course · Gold",
+  kind: "sandbox",
+  mode: "course",
+  summary: "Tight rings, 400 ft of climb or descent on every leg, and a little wind.",
+  estMinutes: 14,
+  requires: "M3-L05",
+  requiresAny: ["M3-L05", "M3-PROF", "M4-PROF"],
+  briefing: [
+    "Smaller rings than silver, and the height changes every leg: 2500 → 2900 → 2500 → 2100 → 2500 → 2900.",
+    "Start the climb or descent as soon as you are through the previous ring. 400 ft on a ~1.5 km leg is about 500–700 fpm.",
+    "There is an 8 kt breeze from 330. Hold heading with a little bank or crab — do not chase the next ring with a late hard turn.",
+    "The GPS inset shows the next two rings. Next glow is ahead-left after each left 90°.",
+    "Pass: clean through 5 of 6 rings. Reset puts you south of the first northbound ring.",
+  ],
+  initial: {
+    ...flightInit({
+      altMslFt: 2500,
+      iasKts: 92,
+      throttle: 0.68,
+      stabilityAssist: 0.02,
+      headingTrueDeg: 0,
+      windFromDegTrue: 330,
+      windSpeedKts: 8,
+      windGustKts: 2,
+    }),
+    xM: 3150,
+    zM: 620,
+  },
+  hardFailAltFt: 1600,
+  params: {
+    courseId: "SB-hoops-gold",
+    allowGround: true,
+    targetAltMslFt: 2500,
+    patternAltMslFt: 2500,
+    iasMinKts: 70,
+    iasMaxKts: 125,
+  },
+};
+
 export const SB_PRACTICE: FlightLessonDef = {
   id: "SB-practice-area",
   moduleId: "SB",
@@ -940,7 +1065,7 @@ export const SB_PRACTICE: FlightLessonDef = {
   requires: "M1-L04",
   requiresAny: ["M1-L04", "M1-PROF", "M1-L06"],
   briefing: [
-    "Sandbox — explore the practice area.",
+    "Sandbox — explore the practice area. A wide box of rings sits north-east of the field if you want a path to fly.",
     "No scoring. Pause anytime. Reset returns you here.",
     "Try energy trades: pitch up and watch speed fall, pitch down and watch it rise.",
   ],
@@ -987,6 +1112,9 @@ export const ALL_LESSONS: AnyLessonDef[] = [
   M4_PROF,
   SB_PRACTICE,
   SB_CIRCUITS,
+  SB_HOOPS_BRONZE,
+  SB_HOOPS_SILVER,
+  SB_HOOPS_GOLD,
 ];
 
 export const MODULES: { id: string; title: string; description: string; lessonIds: string[] }[] = [
@@ -1023,8 +1151,14 @@ export const MODULES: { id: string; title: string; description: string; lessonId
   {
     id: "SB",
     title: "Sandbox",
-    description: "Free flight in the practice area, then circuits once takeoff is unlocked.",
-    lessonIds: ["SB-practice-area", "SB-ypjt-circuits"],
+    description: "Free flight, circuits, and hoop courses that get tighter as your flying improves.",
+    lessonIds: [
+      "SB-practice-area",
+      "SB-ypjt-circuits",
+      "SB-hoops-bronze",
+      "SB-hoops-silver",
+      "SB-hoops-gold",
+    ],
   },
 ];
 

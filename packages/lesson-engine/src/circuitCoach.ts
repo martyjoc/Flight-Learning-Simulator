@@ -165,11 +165,11 @@ export function finalCue(args: {
   if (!args.descending) {
     return { id: "fn", severity: "info", message: "Lined up — reduce power and start a gentle descent." };
   }
-  if (!args.iasOk) {
+  if (!args.iasOk || args.iasKts > 90) {
     return {
       id: "fn",
-      severity: "hint",
-      message: `Approach speed ${Math.round(args.iasKts)} kt — aim about 65–90 kt.`,
+      severity: args.iasKts > 100 ? "warn" : "hint",
+      message: `Approach speed ${Math.round(args.iasKts)} kt — ease power (Ctrl). Hold the descent attitude; do not dive. Aim about 65–85 kt.`,
     };
   }
   if (!args.onApproach) {

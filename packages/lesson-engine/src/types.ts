@@ -13,6 +13,7 @@ export type FlightMode =
   | "energy"
   | "stall-recovery"
   | "circuit"
+  | "course"
   | "free";
 
 export interface CoachCue {
@@ -112,6 +113,10 @@ export interface FlightParams {
   rotateMinKts?: number;
   maxTouchdownFpm?: number;
   runwayHeadingDeg?: number;
+  /** Seconds to stay on the runway after first contact before the landing counts (bounce check). */
+  settleSeconds?: number;
+  /** Scored hoop-course id (`courseForLesson` / `SB-hoops-*`). */
+  courseId?: string;
 }
 
 export interface GroundLessonDef extends LessonMeta {

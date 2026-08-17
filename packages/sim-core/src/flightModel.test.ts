@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { createInitialAircraft, createSimWorld, runSeconds, setControls } from "./flightModel.js";
+import { createInitialAircraft, createSimWorld, runSeconds, setControls, stepSim } from "./flightModel.js";
+import { enuAlongRight } from "./math.js";
 
 describe("flight model acceptance (Phase 0 subset)", () => {
   it("A1: can sustain roughly level flight with partial power", () => {
@@ -43,6 +44,36 @@ describe("flight model acceptance (Phase 0 subset)", () => {
     expect(world.aircraft.alphaRad).toBeLessThan(alphaHigh);
   });
 
+  it("a firm arrival at flying speed hops back into the air", () => {
+    const ac = createInitialAircraft({
+      altMslFt: 100.2,
+      iasKts: 68,
+      headingTrueDeg: 60,
+      pitchDeg: 2,
+    });
+    ac.flightPathDeg = -8;
+    const world = createSimWorld({
+      aircraft: ac,
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    setControls(world, { throttle: 0.12, pitch: 0.15 });
+    let leftGround = false;
+    let sawGround = false;
+    let bouncePeakFt = 0;
+    for (let i = 0; i < 40; i++) {
+      stepSim(world, 0.02);
+      if (world.aircraft.onGround) sawGround = true;
+      if (sawGround && !world.aircraft.onGround) {
+        leftGround = true;
+        bouncePeakFt = Math.max(bouncePeakFt, world.aircraft.altMslFt);
+      }
+    }
+    expect(sawGround).toBe(true);
+    expect(leftGround).toBe(true);
+    expect(bouncePeakFt).toBeGreaterThan(104);
+  });
+
   it("a flare at landing speed stays on the runway instead of bouncing off", () => {
     const world = createSimWorld({
       aircraft: createInitialAircraft({
@@ -59,6 +90,54 @@ describe("flight model acceptance (Phase 0 subset)", () => {
     runSeconds(world, 2);
     expect(world.aircraft.onGround).toBe(true);
     expect(world.aircraft.altMslFt).toBeLessThan(105);
+  });
+
+  it("a crabbed touchdown yaws toward the ground track instead of running off sideways", () => {
+    const ac = createInitialAircraft({
+      altMslFt: 99.4,
+      iasKts: 70,
+      headingTrueDeg: 48,
+      xM: 0,
+      zM: 0,
+    });
+    const tas = 70 * 0.514444;
+    const track = (60 * Math.PI) / 180;
+    ac.velocity = { x: Math.sin(track) * tas, y: -1, z: Math.cos(track) * tas };
+    const world = createSimWorld({
+      aircraft: ac,
+      groundElevMslM: 30,
+      groundEnabled: true,
+      wind: { fromDegTrue: 330, speedKts: 12, gustKts: 0 },
+    });
+    setControls(world, { throttle: 0.15, pitch: 0.2 });
+    const hdg0 = world.aircraft.headingTrueDeg;
+    for (let i = 0; i < 8; i++) stepSim(world, 0.02);
+    expect(world.aircraft.onGround).toBe(true);
+    // No one-frame snap — heading only eases a few degrees.
+    expect(Math.abs(world.aircraft.headingTrueDeg - hdg0)).toBeLessThan(4);
+    runSeconds(world, 2);
+    expect(world.aircraft.headingTrueDeg).toBeGreaterThan(hdg0 + 2);
+    expect(world.aircraft.headingTrueDeg).toBeLessThan(66);
+    const lat = enuAlongRight(world.aircraft.position.x, world.aircraft.position.z, 60).rightM;
+    expect(Math.abs(lat)).toBeLessThan(18);
+  });
+
+  it("rudder on the rollout changes heading at landing speed", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({
+        onGround: true,
+        altMslFt: 99,
+        iasKts: 50,
+        headingTrueDeg: 60,
+      }),
+      groundElevMslM: 30,
+      groundEnabled: true,
+    });
+    world.aircraft.groundTrackDeg = 60;
+    setControls(world, { throttle: 0.12, yaw: 1 });
+    runSeconds(world, 1);
+    expect(world.aircraft.headingTrueDeg).toBeGreaterThan(68);
+    expect(world.aircraft.groundTrackDeg ?? 0).toBeGreaterThan(68);
   });
 
   it("ground contact keeps aircraft at ground elevation", () => {

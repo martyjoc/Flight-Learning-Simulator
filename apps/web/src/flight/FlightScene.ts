@@ -4,18 +4,33 @@ import {
   DirectionalLight,
   Engine,
   HemisphericLight,
+  Mesh,
   MeshBuilder,
   Quaternion,
   Scene,
   StandardMaterial,
   UniversalCamera,
   Vector3,
+  type LinesMesh,
 } from "@babylonjs/core";
-import { CIRCUIT, circuitGhostWaypoints, type AircraftState } from "@fls/sim-core";
+import { CIRCUIT, type AircraftState, type Course, type Hoop } from "@fls/sim-core";
 
 export interface FlightSceneOptions {
-  /** Faint left-hand 06 ribbon — early circuit lessons only. */
-  ghostCircuit?: boolean;
+  /** Fly-through rings. Far away they are glowing dots; close in they become hoops. */
+  course?: Course | null;
+}
+
+export interface HoopViewState {
+  nextIndex: number;
+  passedIds: string[];
+  missedIds: string[];
+}
+
+interface HoopVisual {
+  hoop: Hoop;
+  ring: Mesh;
+  beacon: Mesh;
+  halo: Mesh;
 }
 
 /** Minimal Babylon scene: sky-ish clear color, ground plane, runway strip, box aircraft. */
@@ -24,6 +39,8 @@ export class FlightScene {
   readonly scene: Scene;
   private camera: UniversalCamera;
   private aircraftRoot: ReturnType<typeof MeshBuilder.CreateBox>;
+  private hoopVisuals: HoopVisual[] = [];
+  private hoopPath: LinesMesh | null = null;
   private disposed = false;
 
   constructor(canvas: HTMLCanvasElement, options: FlightSceneOptions = {}) {
@@ -37,7 +54,7 @@ export class FlightScene {
 
     this.camera = new UniversalCamera("cam", new Vector3(0, 40, -60), this.scene);
     this.camera.minZ = 0.3;
-    this.camera.maxZ = 20000;
+    this.camera.maxZ = 45000;
     this.camera.inertia = 0;
     this.camera.inputs.clear();
     this.camera.upVector = Vector3.Up();
@@ -128,8 +145,8 @@ export class FlightScene {
       bar.rotation.y = h;
     }
 
-    if (options.ghostCircuit) {
-      this.addGhostCircuit();
+    if (options.course && options.course.hoops.length > 0) {
+      this.addCourse(options.course);
     }
 
     // Simple aircraft: fuselage + wing
@@ -158,21 +175,92 @@ export class FlightScene {
     window.addEventListener("resize", this.onResize);
   }
 
-  private addGhostCircuit(): void {
-    const pts = circuitGhostWaypoints();
-    const points = pts.map((p) => new Vector3(p.x, p.y, p.z));
-    const line = MeshBuilder.CreateLines("ghostCircuit", { points }, this.scene);
-    line.color = new Color3(0.35, 0.85, 0.9);
-    line.alpha = 0.85;
+  private addCourse(course: Course): void {
+    const pathPts = course.hoops.map((h) => new Vector3(h.position.x, h.position.y, h.position.z));
+    if (pathPts.length >= 2) {
+      this.hoopPath = MeshBuilder.CreateLines("hoopPath", { points: pathPts }, this.scene);
+      this.hoopPath.color = new Color3(0.35, 0.75, 0.88);
+      this.hoopPath.alpha = 0.45;
+    }
 
-    const markMat = new StandardMaterial("ghostMark", this.scene);
-    markMat.diffuseColor = new Color3(0.25, 0.75, 0.82);
-    markMat.emissiveColor = new Color3(0.12, 0.35, 0.4);
-    markMat.specularColor = Color3.Black();
-    for (const p of pts) {
-      const mark = MeshBuilder.CreateBox(`ghost-${p.name}`, { width: 18, height: 4, depth: 18 }, this.scene);
-      mark.material = markMat;
-      mark.position.set(p.x, p.y, p.z);
+    for (const hoop of course.hoops) {
+      const center = new Vector3(hoop.position.x, hoop.position.y, hoop.position.z);
+      const ringPath = hoopRingPath(center, hoop.headingTrueDeg, hoop.radiusM, 40);
+      const tubeR = Math.max(2.4, hoop.radiusM * 0.045);
+      const ring = MeshBuilder.CreateTube(
+        `hoop-${hoop.id}`,
+        { path: ringPath, radius: tubeR, tessellation: 8, cap: 0, sideOrientation: Mesh.DOUBLESIDE },
+        this.scene,
+      );
+      const ringMat = unlitMat(this.scene, `hoopMat-${hoop.id}`, new Color3(0.25, 0.85, 0.95));
+      ring.material = ringMat;
+      ring.isPickable = false;
+
+      const haloPath = hoopRingPath(center, hoop.headingTrueDeg, hoop.radiusM * 1.08, 28);
+      const halo = MeshBuilder.CreateTube(
+        `halo-${hoop.id}`,
+        { path: haloPath, radius: tubeR * 2.2, tessellation: 6, cap: 0, sideOrientation: Mesh.DOUBLESIDE },
+        this.scene,
+      );
+      const haloMat = unlitMat(this.scene, `haloMat-${hoop.id}`, new Color3(0.95, 0.72, 0.18), 0.28);
+      halo.material = haloMat;
+      halo.isPickable = false;
+      halo.setEnabled(false);
+
+      const beacon = MeshBuilder.CreateSphere(`beacon-${hoop.id}`, { diameter: 10, segments: 10 }, this.scene);
+      beacon.position.copyFrom(center);
+      const beaconMat = unlitMat(this.scene, `beaconMat-${hoop.id}`, new Color3(0.4, 0.9, 1));
+      beacon.material = beaconMat;
+      beacon.isPickable = false;
+      beacon.billboardMode = Mesh.BILLBOARDMODE_ALL;
+
+      this.hoopVisuals.push({ hoop, ring, beacon, halo });
+    }
+  }
+
+  /** Update ring colours / LOD from course progress and aircraft position. */
+  syncHoops(state: HoopViewState, ac: AircraftState): void {
+    if (this.disposed || this.hoopVisuals.length === 0) return;
+    const passed = new Set(state.passedIds);
+    const missed = new Set(state.missedIds);
+    const acPos = new Vector3(ac.position.x, ac.position.y, ac.position.z);
+
+    for (let i = 0; i < this.hoopVisuals.length; i++) {
+      const vis = this.hoopVisuals[i]!;
+      const center = new Vector3(vis.hoop.position.x, vis.hoop.position.y, vis.hoop.position.z);
+      const dist = Vector3.Distance(acPos, center);
+      const isNext = i === state.nextIndex;
+      const isSoon = i > state.nextIndex && i <= state.nextIndex + 2;
+      // Only colour resolved rings from *this* lap so looping sandboxes reset.
+      const doneThisLap = i < state.nextIndex;
+      const isPassed = doneThisLap && passed.has(vis.hoop.id);
+      const isMissed = doneThisLap && missed.has(vis.hoop.id);
+
+      const color = isNext
+        ? new Color3(1, 0.78, 0.18)
+        : isSoon
+          ? new Color3(0.35, 0.9, 1)
+          : new Color3(0.18, 0.5, 0.62);
+
+      const ringMat = vis.ring.material as StandardMaterial;
+      const beaconMat = vis.beacon.material as StandardMaterial;
+      const haloMat = vis.halo.material as StandardMaterial;
+      // Dim the ring when you are inside it so the tube does not wash the view.
+      const inside = dist < vis.hoop.radiusM * 1.15;
+      const emit = inside ? color.scale(0.22) : color;
+      ringMat.emissiveColor = emit;
+      ringMat.diffuseColor = color.scale(0.35);
+      beaconMat.emissiveColor = color;
+      beaconMat.diffuseColor = color;
+      haloMat.emissiveColor = color;
+
+      const showRing = !isPassed && !isMissed && (isNext || isSoon || dist < 3200);
+      vis.ring.setEnabled(showRing);
+      vis.halo.setEnabled(isNext && dist < 2200 && !inside);
+
+      const worldDia = Math.max(12, Math.min(90, dist * 0.009));
+      vis.beacon.scaling.setAll(worldDia / 10);
+      vis.beacon.setEnabled(!isPassed && !isMissed && dist > vis.hoop.radiusM * 1.4);
     }
   }
 
@@ -226,4 +314,37 @@ export class FlightScene {
     this.scene.dispose();
     this.engine.dispose();
   }
+}
+
+function hoopRingPath(center: Vector3, headingDeg: number, radius: number, segs: number): Vector3[] {
+  const h = (headingDeg * Math.PI) / 180;
+  const rx = Math.cos(h);
+  const rz = -Math.sin(h);
+  const pts: Vector3[] = [];
+  for (let i = 0; i <= segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    pts.push(
+      new Vector3(
+        center.x + rx * Math.cos(a) * radius,
+        center.y + Math.sin(a) * radius,
+        center.z + rz * Math.cos(a) * radius,
+      ),
+    );
+  }
+  return pts;
+}
+
+function unlitMat(scene: Scene, name: string, color: Color3, alpha = 1): StandardMaterial {
+  const m = new StandardMaterial(name, scene);
+  m.diffuseColor = color.scale(0.4);
+  m.emissiveColor = color;
+  m.specularColor = Color3.Black();
+  m.disableLighting = true;
+  m.fogEnabled = false;
+  m.backFaceCulling = false;
+  m.alpha = alpha;
+  if (alpha < 1) {
+    m.transparencyMode = 2;
+  }
+  return m;
 }

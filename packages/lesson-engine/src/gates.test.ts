@@ -61,6 +61,15 @@ describe("campaign gates", () => {
     expect(isLessonUnlocked(prog(["M3-L01"]), "SB-ypjt-circuits")).toBe(true);
   });
 
+  it("unlocks hoop courses as skill grows", () => {
+    expect(isLessonUnlocked(prog(["M1-L03"]), "SB-hoops-bronze")).toBe(false);
+    expect(isLessonUnlocked(prog(["M1-L04"]), "SB-hoops-bronze")).toBe(true);
+    expect(isLessonUnlocked(prog(["M1-L04"]), "SB-hoops-silver")).toBe(false);
+    expect(isLessonUnlocked(prog(["M3-L02"]), "SB-hoops-silver")).toBe(true);
+    expect(isLessonUnlocked(prog(["M3-L02"]), "SB-hoops-gold")).toBe(false);
+    expect(isLessonUnlocked(prog(["M3-L05"]), "SB-hoops-gold")).toBe(true);
+  });
+
   it("recommends M2 after Module 1 is finished", () => {
     expect(
       nextRecommendedLesson(prog(["M1-L01", "M1-L02", "M1-L03", "M1-L04", "M1-L05", "M1-L06", "M1-PROF"])),
