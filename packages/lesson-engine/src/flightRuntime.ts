@@ -18,7 +18,72 @@ import {
   type SimSnapshot,
 } from "@fls/sim-core";
 import { baseCue, crosswindCue, downwindCue, finalCue, landingCue } from "./circuitCoach.js";
-import type { CoachCue, FlightLessonDef, LessonRuntime, ObjectiveProgress } from "./types.js";
+import { applyPowerDebrief, holdRegime, tickPowerPicture, type PowerRegime } from "./powerPicture.js";
+import type {
+  CoachCue,
+  CorrectionCard,
+  FlightInitial,
+  FlightLessonDef,
+  FlightMode,
+  FlightParams,
+  LessonRuntime,
+  LessonStage,
+  ObjectiveProgress,
+} from "./types.js";
+
+export function activeStage(runtime: LessonRuntime): LessonStage | undefined {
+  return runtime.def.stages?.[runtime.stageIndex];
+}
+
+export function activeMode(runtime: LessonRuntime): FlightMode {
+  return activeStage(runtime)?.mode ?? runtime.def.mode;
+}
+
+export function activeParams(runtime: LessonRuntime): FlightParams {
+  return activeStage(runtime)?.params ?? runtime.def.params;
+}
+
+export function activeInitial(runtime: LessonRuntime): FlightInitial {
+  return activeStage(runtime)?.initial ?? runtime.def.initial;
+}
+
+export function activeHardFail(runtime: LessonRuntime): number {
+  return activeStage(runtime)?.hardFailAltFt ?? runtime.def.hardFailAltFt;
+}
+
+function objKey(runtime: LessonRuntime, id: string): string {
+  const stage = activeStage(runtime);
+  return stage ? `${stage.id}:${id}` : id;
+}
+
+function incompleteObjective(runtime: LessonRuntime): string | undefined {
+  return runtime.objectives.find((o) => !o.complete)?.id;
+}
+
+function defaultWhatToChange(message: string): string {
+  if (/flare|firm|bounce|sink|fpm/i.test(message)) {
+    return "Flare is hold-off with S before the wheels meet the paint. Aim to arrive gently, then keep it down.";
+  }
+  if (/grey runway|LAT|grass|paint/i.test(message)) {
+    return "LAT is left/right of the grey strip. Line up on 060 and land on the paint — grass does not count.";
+  }
+  if (/go around|do not land/i.test(message)) {
+    return "This approach is not one to salvage. Full power (Shift or 9), climb attitude (S), fly away.";
+  }
+  if (/altitude loss|recover sooner/i.test(message)) {
+    return "Lower the nose first (W), then add power. Do not try to climb until the horn stops.";
+  }
+  if (/too high|too far from the lesson altitude/i.test(message)) {
+    return "Stay near the lesson altitude. Small pitch, then power — do not chase it with a big dive or zoom.";
+  }
+  if (/contacted the ground|hit the ground/i.test(message)) {
+    return "This lesson is flown in the air. Reset and stay at height, or land only when the lesson asks for it.";
+  }
+  if (/rings|course finished/i.test(message)) {
+    return "Look ahead for the next glow and fly through the disk. A miss still sends you onward — do not turn back.";
+  }
+  return "Read the coach line, then retry this bit. Small inputs. One thing at a time.";
+}
 
 function wrap360(d: number): number {
   let x = d % 360;
@@ -49,33 +114,186 @@ function sample(runtime: LessonRuntime, snap: SimSnapshot): void {
 }
 
 function setObj(runtime: LessonRuntime, id: string, progress: number, complete: boolean, label?: string): void {
-  const o = runtime.objectives.find((x) => x.id === id);
+  const o = runtime.objectives.find((x) => x.id === objKey(runtime, id));
   if (!o) return;
   o.progress = Math.min(1, Math.max(0, progress));
   o.complete = complete;
-  if (label) o.label = label;
+  if (label) {
+    const stage = activeStage(runtime);
+    o.label = stage ? `${stage.label}: ${label}` : label;
+  }
+}
+
+function emptyPhaseData(initial: FlightInitial): Record<string, number> {
+  return {
+    startHdg: initial.headingTrueDeg,
+    turned: 0,
+    pitchUp: 0,
+    pitchDown: 0,
+    rollL: 0,
+    rollR: 0,
+    yawL: 0,
+    yawR: 0,
+  };
+}
+
+function applyStageState(runtime: LessonRuntime, stageIndex: number, keepHoops: boolean): void {
+  const hoops: Record<string, number> = {};
+  if (keepHoops) {
+    for (const key of ["nextHoop", "passedN", "missedN", "courseDone", "hasPos", "px", "py", "pz", "airborne"]) {
+      const value = runtime.phaseData[key];
+      if (typeof value === "number") hoops[key] = value;
+    }
+  }
+  runtime.stageIndex = stageIndex;
+  const params = activeParams(runtime);
+  const mode = activeMode(runtime);
+  runtime.phase = mode === "circuit" ? circuitStartPhase(params.circuitStart) : 0;
+  runtime.holdAccumS = 0;
+  runtime.bestHoldS = 0;
+  runtime.phaseData = { ...emptyPhaseData(activeInitial(runtime)), ...hoops };
+  runtime.stageRetryAvailable = false;
+}
+
+export function restartCurrentStage(runtime: LessonRuntime): LessonRuntime {
+  applyStageState(runtime, runtime.stageIndex, false);
+  runtime.status = "running";
+  runtime.correction = undefined;
+  runtime.stageIntro = undefined;
+  runtime.powerMissSec = {};
+  runtime.stageSpawnSeq += 1;
+  const stage = activeStage(runtime);
+  runtime.cues = [
+    {
+      id: "retry-stage",
+      severity: "info",
+      message: stage
+        ? `Same bit again — ${stage.label}. ${stage.briefing?.[0] ?? "Watch the coach line."}`
+        : "Reset. Watch the coach line and try again.",
+    },
+  ];
+  return runtime;
 }
 
 function pass(runtime: LessonRuntime, message: string, minScore = 85): void {
+  const stages = runtime.def.stages;
+  const idx = runtime.stageIndex;
+  if (stages && idx < stages.length - 1) {
+    const prefix = `${stages[idx]!.id}:`;
+    for (const o of runtime.objectives) {
+      if (o.id.startsWith(prefix)) {
+        o.complete = true;
+        o.progress = 1;
+      }
+    }
+    runtime.score = Math.max(runtime.score, minScore);
+    const next = stages[idx + 1]!;
+    applyStageState(runtime, idx + 1, !next.respawn);
+    runtime.status = "running";
+    if (next.respawn) {
+      runtime.stageSpawnSeq += 1;
+      runtime.stageIntro = {
+        completedPart: idx + 1,
+        completedLabel: stages[idx]!.label,
+        nextPart: idx + 2,
+        nextLabel: next.label,
+        briefing: next.briefing ?? [next.label],
+      };
+    }
+    runtime.cues = [
+      {
+        id: "stage",
+        severity: "info",
+        message: next.respawn
+          ? `Part ${idx + 1} complete — ${stages[idx]!.label}.`
+          : `${stages[idx]!.label} done. Next: ${next.label}. ${next.briefing?.[0] ?? message}`,
+      },
+    ];
+    return;
+  }
+
   runtime.status = "passed";
   runtime.score = Math.max(runtime.score, minScore);
   runtime.cues = [{ id: "pass", severity: "info", message }];
+  runtime.stageRetryAvailable = false;
+  runtime.correction = applyPowerDebrief(runtime, {
+    outcome: "passed",
+    whatHappened: message,
+    whatToChange: "Nice. Replay if you want it smoother, or continue to the next round.",
+  });
   for (const o of runtime.objectives) {
     o.complete = true;
     o.progress = 1;
   }
 }
 
-function fail(runtime: LessonRuntime, message: string): void {
+function fail(runtime: LessonRuntime, message: string, extra?: Partial<CorrectionCard>): void {
   runtime.status = "failed";
   runtime.cues = [{ id: "fail", severity: "warn", message }];
+  runtime.stageRetryAvailable = Boolean(runtime.def.stages?.length || runtime.def.allowStageRetry);
+  runtime.correction = applyPowerDebrief(runtime, {
+    outcome: "failed",
+    failedObjectiveId: extra?.failedObjectiveId ?? incompleteObjective(runtime),
+    whatHappened: extra?.whatHappened ?? message,
+    whatToChange: extra?.whatToChange ?? defaultWhatToChange(message),
+    controls: extra?.controls,
+  });
+}
+
+function isSlowFlight(runtime: LessonRuntime): boolean {
+  return (activeParams(runtime).iasMaxKts ?? 120) <= 75;
+}
+
+function practiceLevelOf(snap: SimSnapshot): "easy" | "medium" | "advanced" {
+  return snap.config.practiceLevel ?? "advanced";
+}
+
+function landingFlapsMin(runtime: LessonRuntime, snap?: SimSnapshot): number {
+  const level = snap ? practiceLevelOf(snap) : "advanced";
+  if (level === "easy") return 0;
+  const p = activeParams(runtime);
+  if (p.flapsMin != null) return p.flapsMin;
+  if (p.flapsTeach) return 2 / 3;
+  return 0;
+}
+
+function noteLandingFlaps(runtime: LessonRuntime, snap: SimSnapshot): void {
+  const min = landingFlapsMin(runtime, snap);
+  if (min <= 0) return;
+  if (snap.aircraft.onGround) return;
+  if (snap.controls.flaps + 0.05 >= min) {
+    runtime.phaseData.hadFlaps = 1;
+    setObj(runtime, "flaps", 1, true);
+  } else {
+    setObj(runtime, "flaps", snap.controls.flaps / min, false);
+  }
+}
+
+function setCues(
+  runtime: LessonRuntime,
+  snap: SimSnapshot,
+  dt: number,
+  regime: PowerRegime | null,
+  fallback: CoachCue[],
+  opts?: { ignoreBank?: boolean },
+): void {
+  const pic = regime ? tickPowerPicture(runtime, snap, dt, regime, opts) : null;
+  if (!pic) {
+    runtime.cues = fallback;
+    return;
+  }
+  const rest = fallback.filter((c) => !c.id.startsWith("pp-"));
+  const warns = rest.filter((c) => c.severity === "warn");
+  const other = rest.filter((c) => c.severity !== "warn");
+  runtime.cues = [...warns, pic, ...other].slice(0, 3);
 }
 
 function hardFailCheck(runtime: LessonRuntime, snap: SimSnapshot, refAlt: number): boolean {
-  const def = runtime.def;
-  const groundOk = Boolean(def.params.allowGround) || def.mode === "circuit" || def.mode === "free";
+  const params = activeParams(runtime);
+  const mode = activeMode(runtime);
+  const groundOk = Boolean(params.allowGround) || mode === "circuit" || mode === "free";
   if (groundOk) {
-    const ceiling = (def.params.patternAltMslFt ?? refAlt) + def.hardFailAltFt;
+    const ceiling = (params.patternAltMslFt ?? refAlt) + activeHardFail(runtime);
     if (snap.aircraft.altMslFt > ceiling) {
       fail(runtime, "Too high for this lesson. Reset and stay in the pattern.");
       return true;
@@ -83,7 +301,7 @@ function hardFailCheck(runtime: LessonRuntime, snap: SimSnapshot, refAlt: number
     return false;
   }
   const altErr = Math.abs(snap.aircraft.altMslFt - refAlt);
-  if (altErr > def.hardFailAltFt) {
+  if (altErr > activeHardFail(runtime)) {
     fail(runtime, "Too far from the lesson altitude band. Reset and try again.");
     return true;
   }
@@ -124,31 +342,36 @@ function circuitEndPhase(end: FlightLessonDef["params"]["circuitEnd"]): number {
   }
 }
 
-function baseObjectives(def: FlightLessonDef): ObjectiveProgress[] {
-  switch (def.mode) {
+function modeObjectives(
+  def: FlightLessonDef,
+  mode: FlightMode,
+  params: FlightParams,
+  practiceLevel: "easy" | "medium" | "advanced" = "advanced",
+): ObjectiveProgress[] {
+  switch (mode) {
     case "hold":
     case "airspeed":
       return [
         { id: "altitude", label: "Altitude in band", progress: 0, complete: false },
-        { id: "secondary", label: def.mode === "airspeed" ? "Airspeed in band" : "Wings level", progress: 0, complete: false },
+        { id: "secondary", label: mode === "airspeed" ? "Airspeed in band" : "Wings level", progress: 0, complete: false },
         {
           id: "hold",
-          label: def.params.holdContinuous
-            ? `Hold continuously (${def.params.holdSeconds ?? 45}s)`
-            : `Accumulate good time (${def.params.holdSeconds ?? 45}s)`,
+          label: params.holdContinuous
+            ? `Hold continuously (${params.holdSeconds ?? 45}s)`
+            : `Accumulate good time (${params.holdSeconds ?? 45}s)`,
           progress: 0,
           complete: false,
         },
       ];
     case "climb":
       return [
-        { id: "climb", label: `Climb toward ${def.params.captureAltMslFt} ft`, progress: 0, complete: false },
+        { id: "climb", label: `Climb toward ${params.captureAltMslFt} ft`, progress: 0, complete: false },
         { id: "capture", label: "Capture target altitude", progress: 0, complete: false },
         { id: "level", label: "Level off and hold", progress: 0, complete: false },
       ];
     case "descent":
       return [
-        { id: "descend", label: `Descend toward ${def.params.captureAltMslFt} ft`, progress: 0, complete: false },
+        { id: "descend", label: `Descend toward ${params.captureAltMslFt} ft`, progress: 0, complete: false },
         { id: "capture", label: "Capture target altitude", progress: 0, complete: false },
         { id: "level", label: "Level off and hold", progress: 0, complete: false },
       ];
@@ -181,9 +404,9 @@ function baseObjectives(def: FlightLessonDef): ObjectiveProgress[] {
         {
           id: "warn",
           label:
-            (def.params.stallHoldSeconds ?? 0.8) <= 0.05
+            (params.stallHoldSeconds ?? 0.8) <= 0.05
               ? "Hear/see the first stall warning"
-              : `Hold the stall horn ~${def.params.stallHoldSeconds ?? 0.8}s`,
+              : `Hold the stall horn ~${params.stallHoldSeconds ?? 0.8}s`,
           progress: 0,
           complete: false,
         },
@@ -191,8 +414,8 @@ function baseObjectives(def: FlightLessonDef): ObjectiveProgress[] {
         { id: "flyaway", label: "Return to controlled flight", progress: 0, complete: false },
       ];
     case "circuit": {
-      const start = circuitStartPhase(def.params.circuitStart);
-      const end = circuitEndPhase(def.params.circuitEnd);
+      const start = circuitStartPhase(params.circuitStart);
+      const end = circuitEndPhase(params.circuitEnd);
       const all = [
         { id: "roll", label: "Accelerate on the runway", min: 0 },
         { id: "rotate", label: "Rotate and lift off (~55 kt, S)", min: 1 },
@@ -204,18 +427,31 @@ function baseObjectives(def: FlightLessonDef): ObjectiveProgress[] {
         { id: "landing", label: "Flare and touch down", min: 7 },
         { id: "goaround", label: "Go around — power up and climb away", min: 8 },
       ];
-      return all
+      const objs = all
         .filter((o) => {
-          const gaThenLand = def.params.circuitEnd === "goaround-then-land";
-          if (o.id === "goaround") return def.params.circuitEnd === "goaround" || gaThenLand;
-          if (o.id === "landing" && def.params.circuitEnd === "goaround") return false;
+          const gaThenLand = params.circuitEnd === "goaround-then-land";
+          if (o.id === "goaround") return params.circuitEnd === "goaround" || gaThenLand;
+          if (o.id === "landing" && params.circuitEnd === "goaround") return false;
           if (gaThenLand) return o.min >= 2 && o.min <= 7;
           return o.min >= start && o.min <= end;
         })
         .map(({ id, label }) => ({ id, label, progress: 0, complete: false }));
+      if (
+        practiceLevel !== "easy" &&
+        (params.flapsMin != null || params.flapsTeach) &&
+        params.circuitEnd !== "goaround"
+      ) {
+        objs.push({
+          id: "flaps",
+          label: "Two notches of flap on final (F, F)",
+          progress: 0,
+          complete: false,
+        });
+      }
+      return objs;
     }
     case "course": {
-      const n = courseForLesson(def.params.courseId ?? def.id)?.hoops.length ?? 4;
+      const n = courseForLesson(params.courseId ?? def.id)?.hoops.length ?? 4;
       return [
         { id: "rings", label: `Fly through the rings (0/${n})`, progress: 0, complete: false },
         { id: "finish", label: "Complete the course", progress: 0, complete: false },
@@ -228,11 +464,38 @@ function baseObjectives(def: FlightLessonDef): ObjectiveProgress[] {
   }
 }
 
-export function createLessonRuntime(def: FlightLessonDef): LessonRuntime {
+function prefixObjectives(stage: LessonStage, objs: ObjectiveProgress[]): ObjectiveProgress[] {
+  return objs.map((o) => ({
+    ...o,
+    id: `${stage.id}:${o.id}`,
+    label: `${stage.label}: ${o.label}`,
+  }));
+}
+
+function baseObjectives(
+  def: FlightLessonDef,
+  practiceLevel: "easy" | "medium" | "advanced" = "advanced",
+): ObjectiveProgress[] {
+  if (def.stages?.length) {
+    return def.stages.flatMap((stage) =>
+      prefixObjectives(stage, modeObjectives(def, stage.mode, stage.params, practiceLevel)),
+    );
+  }
+  return modeObjectives(def, def.mode, def.params, practiceLevel);
+}
+
+export function createLessonRuntime(
+  def: FlightLessonDef,
+  opts?: { practiceLevel?: "easy" | "medium" | "advanced" },
+): LessonRuntime {
+  const first = def.stages?.[0];
+  const mode = first?.mode ?? def.mode;
+  const params = first?.params ?? def.params;
+  const initial = first?.initial ?? def.initial;
   const startMsg =
-    def.mode === "free"
+    mode === "free"
       ? "Sandbox active. Fly as you like."
-      : def.briefing[0] ?? `Lesson ${def.id} started.`;
+      : first?.briefing?.[0] ?? def.briefing[0] ?? `Lesson ${def.id} started.`;
 
   return {
     def,
@@ -240,21 +503,17 @@ export function createLessonRuntime(def: FlightLessonDef): LessonRuntime {
     elapsedS: 0,
     holdAccumS: 0,
     bestHoldS: 0,
-    phase: def.mode === "circuit" ? circuitStartPhase(def.params.circuitStart) : 0,
-    phaseData: {
-      startHdg: def.initial.headingTrueDeg,
-      turned: 0,
-      pitchUp: 0,
-      pitchDown: 0,
-      rollL: 0,
-      rollR: 0,
-      yawL: 0,
-      yawR: 0,
-    },
+    phase: mode === "circuit" ? circuitStartPhase(params.circuitStart) : 0,
+    phaseData: emptyPhaseData(initial),
     cues: [{ id: "start", severity: "info", message: startMsg }],
-    objectives: baseObjectives(def),
+    objectives: baseObjectives(def, opts?.practiceLevel ?? "advanced"),
     score: 0,
     samples: [],
+    stageIndex: 0,
+    stageSpawnSeq: 0,
+    stageRetryAvailable: false,
+    powerMissSec: {},
+    practiceLevel: opts?.practiceLevel ?? "advanced",
   };
 }
 
@@ -263,7 +522,7 @@ export function updateLesson(runtime: LessonRuntime, snap: SimSnapshot, dt: numb
   runtime.elapsedS += dt;
   sample(runtime, snap);
 
-  const mode = runtime.def.mode;
+  const mode = activeMode(runtime);
   if (mode === "free") {
     runtime.score = 100;
     runtime.cues = [{ id: "free", severity: "info", message: "Free flight — Esc to pause." }];
@@ -288,7 +547,7 @@ function padIds(prefix: string, n: number): string[] {
 }
 
 function trackerFromRuntime(runtime: LessonRuntime): CourseTracker | null {
-  const course = courseForLesson(runtime.def.params.courseId ?? runtime.def.id);
+  const course = courseForLesson(activeParams(runtime).courseId ?? runtime.def.id);
   if (!course) return null;
   const tracker = createCourseTracker(course);
   tracker.nextIndex = runtime.phaseData.nextHoop ?? 0;
@@ -327,7 +586,7 @@ function writeTracker(runtime: LessonRuntime, tracker: CourseTracker): void {
 }
 
 function updateCourse(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const refAlt = runtime.def.params.targetAltMslFt ?? runtime.def.params.patternAltMslFt ?? 2500;
+  const refAlt = activeParams(runtime).targetAltMslFt ?? activeParams(runtime).patternAltMslFt ?? 2500;
   if (hardFailCheck(runtime, snap, refAlt)) return runtime;
 
   const tracker = trackerFromRuntime(runtime);
@@ -337,7 +596,7 @@ function updateCourse(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Le
   }
 
   const ac = snap.aircraft;
-  const rwy = runtime.def.params.runwayHeadingDeg ?? CIRCUIT.runwayHeadingDeg;
+  const rwy = activeParams(runtime).runwayHeadingDeg ?? CIRCUIT.runwayHeadingDeg;
   const { alongM, rightM } = enuAlongRight(ac.position.x, ac.position.z, rwy);
   const circuitCourse =
     tracker.course.id.startsWith("circuit-") ||
@@ -431,7 +690,7 @@ function updateCourse(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Le
 }
 
 function updateHold(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const p = runtime.def.params;
+  const p = activeParams(runtime);
   const target = p.targetAltMslFt ?? 2000;
   if (hardFailCheck(runtime, snap, target)) return runtime;
 
@@ -441,10 +700,10 @@ function updateHold(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Less
   const bankOk = Math.abs(ac.bankDeg) <= (p.bankToleranceDeg ?? 10);
   const iasOk = ac.iasKts >= (p.iasMinKts ?? 70) && ac.iasKts <= (p.iasMaxKts ?? 120);
   const hdgTol = p.headingToleranceDeg;
-  const hdgErr = hdgTol == null ? 0 : Math.abs(headingDiff(runtime.def.initial.headingTrueDeg, ac.headingTrueDeg));
+  const hdgErr = hdgTol == null ? 0 : Math.abs(headingDiff(activeInitial(runtime).headingTrueDeg, ac.headingTrueDeg));
   const hdgOk = hdgTol == null || hdgErr <= hdgTol;
-  const secondaryOk = runtime.def.mode === "airspeed" ? iasOk : bankOk;
-  const good = altOk && secondaryOk && (runtime.def.mode === "airspeed" ? bankOk : iasOk) && hdgOk && !ac.onGround;
+  const secondaryOk = activeMode(runtime) === "airspeed" ? iasOk : bankOk;
+  const good = altOk && secondaryOk && (activeMode(runtime) === "airspeed" ? bankOk : iasOk) && hdgOk && !ac.onGround;
 
   if (good) {
     runtime.holdAccumS += dt;
@@ -454,13 +713,13 @@ function updateHold(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Less
   }
 
   const need = p.holdSeconds ?? 45;
-  setObj(runtime, "altitude", altOk ? 1 : Math.max(0, 1 - altErr / (runtime.def.hardFailAltFt || 500)), altOk);
+  setObj(runtime, "altitude", altOk ? 1 : Math.max(0, 1 - altErr / (activeHardFail(runtime) || 500)), altOk);
   setObj(
     runtime,
     "secondary",
     secondaryOk ? 1 : 0.3,
     secondaryOk,
-    runtime.def.mode === "airspeed" ? `Airspeed ${p.iasMinKts}–${p.iasMaxKts} kt` : "Wings level",
+    activeMode(runtime) === "airspeed" ? `Airspeed ${p.iasMinKts}–${p.iasMaxKts} kt` : "Wings level",
   );
   setObj(runtime, "hold", runtime.holdAccumS / need, runtime.holdAccumS >= need);
 
@@ -501,7 +760,7 @@ function updateHold(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Less
       id: "hdg",
       severity: "hint",
       message:
-        headingDiff(runtime.def.initial.headingTrueDeg, ac.headingTrueDeg) > 0
+        headingDiff(activeInitial(runtime).headingTrueDeg, ac.headingTrueDeg) > 0
           ? "Heading drifting right — shallow left roll to come back."
           : "Heading drifting left — shallow right roll to come back.",
     });
@@ -516,7 +775,8 @@ function updateHold(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Less
   if (ac.stallWarning) {
     cues.push({ id: "stall", severity: "warn", message: "Stall warning — lower the nose, add power." });
   }
-  runtime.cues = cues.length ? cues : runtime.cues.slice(0, 1);
+  const holdPic = isSlowFlight(runtime) ? null : holdRegime(ac.altMslFt, target, ac.vsFpm);
+  setCues(runtime, snap, dt, holdPic, cues.length ? cues : runtime.cues.slice(0, 1));
   runtime.score = Math.round(Math.min(100, (runtime.holdAccumS / need) * 85 + (good ? 15 : 0)));
 
   if (runtime.holdAccumS >= need) {
@@ -526,9 +786,9 @@ function updateHold(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Less
 }
 
 function updateClimb(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const p = runtime.def.params;
+  const p = activeParams(runtime);
   const capture = p.captureAltMslFt ?? 3000;
-  const startAlt = runtime.def.initial.altMslFt;
+  const startAlt = activeInitial(runtime).altMslFt;
   if (hardFailCheck(runtime, snap, (startAlt + capture) / 2)) return runtime;
 
   const ac = snap.aircraft;
@@ -538,7 +798,7 @@ function updateClimb(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Les
 
   if (runtime.phase === 0) {
     setObj(runtime, "climb", climbProg, climbProg > 0.9 && climbing);
-    runtime.cues = [
+    setCues(runtime, snap, dt, "climb", [
       {
         id: "c",
         severity: iasOk ? "info" : "hint",
@@ -550,7 +810,7 @@ function updateClimb(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Les
               : "Speed high — raise the nose a little or the climb will be shallow."
           : "Add power first, then raise the nose into a climb.",
       },
-    ];
+    ]);
     if (ac.altMslFt >= capture - (p.altToleranceFt ?? 120)) {
       runtime.phase = 1;
       runtime.holdAccumS = 0;
@@ -568,19 +828,19 @@ function updateClimb(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Les
     const need = p.holdSeconds ?? 20;
     setObj(runtime, "level", runtime.holdAccumS / need, runtime.holdAccumS >= need);
     setObj(runtime, "climb", 1, true);
-    runtime.cues = [
+    setCues(runtime, snap, dt, altOk ? "level" : ac.altMslFt > capture ? "descent" : "climb", [
       {
         id: "level",
         severity: "info",
         message: altOk
           ? roughlyLevel
             ? `Level enough — hold ${Math.floor(runtime.holdAccumS)}/${need}s. Small nips are fine.`
-            : "Still climbing — lower the nose a little (W) and ease power (Ctrl). You do not need a perfect throttle number."
+            : "Still climbing — lower the nose toward 0° and ease power toward 50%."
           : ac.altMslFt > capture
             ? "A bit high — gentle descent back to target."
             : "Almost there — continue to the target altitude.",
       },
-    ];
+    ]);
     runtime.score = Math.round(40 + 60 * Math.min(1, runtime.holdAccumS / need));
     if (runtime.holdAccumS >= need) pass(runtime, `Passed Climbs — nice level-off. Score ${runtime.score}.`);
   }
@@ -588,9 +848,9 @@ function updateClimb(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Les
 }
 
 function updateDescent(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const p = runtime.def.params;
+  const p = activeParams(runtime);
   const capture = p.captureAltMslFt ?? 2000;
-  const startAlt = runtime.def.initial.altMslFt;
+  const startAlt = activeInitial(runtime).altMslFt;
   if (hardFailCheck(runtime, snap, (startAlt + capture) / 2)) return runtime;
 
   const ac = snap.aircraft;
@@ -600,7 +860,7 @@ function updateDescent(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
 
   if (runtime.phase === 0) {
     setObj(runtime, "descend", descProg, descProg > 0.9);
-    runtime.cues = [
+    setCues(runtime, snap, dt, "descent", [
       {
         id: "d",
         severity: iasHot ? "warn" : "info",
@@ -608,9 +868,9 @@ function updateDescent(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
           ? `Speed ${Math.round(ac.iasKts)} kt — raise the nose or cut power. Diving trades height for speed.`
           : descending
             ? `Descending — ${Math.round(ac.altMslFt)} → ${capture} ft · ${Math.round(ac.iasKts)} kt`
-            : "Reduce power first, then lower the nose for a gentle descent.",
+            : "Reduce power first (20% or less), then pitch about −4°.",
       },
-    ];
+    ]);
     if (ac.altMslFt <= capture + (p.altToleranceFt ?? 120)) {
       runtime.phase = 1;
       runtime.holdAccumS = 0;
@@ -628,19 +888,19 @@ function updateDescent(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
     const need = p.holdSeconds ?? 20;
     setObj(runtime, "level", runtime.holdAccumS / need, runtime.holdAccumS >= need);
     setObj(runtime, "descend", 1, true);
-    runtime.cues = [
+    setCues(runtime, snap, dt, altOk ? "level" : ac.altMslFt < capture ? "climb" : "descent", [
       {
         id: "level",
         severity: "info",
         message: altOk
           ? roughlyLevel
             ? `Level enough — hold ${Math.floor(runtime.holdAccumS)}/${need}s. Small nips are fine.`
-            : "Still descending — raise the nose a little (S) and add a touch of power. No perfect throttle number needed."
+            : "Still descending — raise the nose toward 0° and bring power toward 50%."
           : ac.altMslFt < capture
             ? "A bit low — gentle climb back."
             : "Continue down to the target.",
       },
-    ];
+    ]);
     runtime.score = Math.round(40 + 60 * Math.min(1, runtime.holdAccumS / need));
     if (runtime.holdAccumS >= need) pass(runtime, `Passed Descents — score ${runtime.score}.`);
   }
@@ -648,7 +908,7 @@ function updateDescent(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
 }
 
 function updateTurn(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const p = runtime.def.params;
+  const p = activeParams(runtime);
   const targetAlt = p.targetAltMslFt ?? 2500;
   if (hardFailCheck(runtime, snap, targetAlt)) return runtime;
 
@@ -676,12 +936,30 @@ function updateTurn(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Less
   setObj(runtime, "turn", turned / (p.turnHeadingDeltaDeg ?? 180), turned >= (p.turnHeadingDeltaDeg ?? 180) - 5);
 
   const cues: CoachCue[] = [];
+  const ball = ac.sideslipDeg ?? 0;
+  const yawCoach = practiceLevelOf(snap) !== "easy";
+  if (yawCoach && practiceLevelOf(snap) === "advanced" && inBank && Math.abs(ball) > 4.5) {
+    runtime.powerMissSec = runtime.powerMissSec ?? {};
+    runtime.powerMissSec["turn-slip"] = (runtime.powerMissSec["turn-slip"] ?? 0) + dt;
+  }
   if (runtime.phase === 0) {
-    if (!inBank) {
+    if (yawCoach && Math.abs(ball) > 4.5 && absBank > 8) {
+      cues.push({
+        id: "slip",
+        severity: "hint",
+        message:
+          ball > 0
+            ? "Ball is right of centre — hold E (right rudder) until it sits in the middle."
+            : "Ball is left of centre — hold Q (left rudder) until it sits in the middle.",
+      });
+    } else if (!inBank) {
       cues.push({
         id: "roll",
         severity: "hint",
-        message: absBank < bankMin ? "Roll into about 30° bank." : "Bank a bit steep — ease toward 30°.",
+        message:
+          absBank < bankMin
+            ? "Roll into about 30° bank. As you roll right use E; as you roll left use Q — chase the ball."
+            : "Bank a bit steep — ease toward 30°.",
       });
     } else if (!altOk) {
       cues.push({
@@ -735,12 +1013,12 @@ function updateTurn(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Less
     }
   }
 
-  runtime.cues = cues;
+  setCues(runtime, snap, dt, "level", cues, { ignoreBank: runtime.phase === 0 });
   return runtime;
 }
 
 function updateCombined(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const p = runtime.def.params;
+  const p = activeParams(runtime);
   if (hardFailCheck(runtime, snap, 2500)) return runtime;
   const ac = snap.aircraft;
   const altTol = p.altToleranceFt ?? 100;
@@ -753,18 +1031,24 @@ function updateCombined(runtime: LessonRuntime, snap: SimSnapshot, dt: number): 
     const target = 2800;
     const prog = Math.min(1, Math.max(0, (ac.altMslFt - 2200) / 600));
     setObj(runtime, "p1", prog, false);
-    runtime.cues = [
-      {
-        id: "p1",
-        severity: ac.iasKts < 65 ? "warn" : "info",
-        message:
-          ac.altMslFt < target - altTol
-            ? `Phase 1: climb toward 2800 ft (${Math.round(ac.iasKts)} kt).`
-            : Math.abs(ac.vsFpm) > vsTol
-              ? "Level off at 2800 — ease the nose down and watch speed."
-              : "Hold 2800 briefly…",
-      },
-    ];
+    setCues(
+      runtime,
+      snap,
+      dt,
+      ac.altMslFt < target - altTol ? "climb" : "level",
+      [
+        {
+          id: "p1",
+          severity: ac.iasKts < 65 ? "warn" : "info",
+          message:
+            ac.altMslFt < target - altTol
+              ? `Phase 1: climb toward 2800 ft (${Math.round(ac.iasKts)} kt).`
+              : Math.abs(ac.vsFpm) > vsTol
+                ? "Level off at 2800 — ease the nose down and watch speed."
+                : "Hold 2800 briefly…",
+        },
+      ],
+    );
     if (Math.abs(ac.altMslFt - target) <= altTol && Math.abs(ac.vsFpm) <= vsTol) {
       runtime.holdAccumS += dt;
     } else {
@@ -796,16 +1080,23 @@ function updateCombined(runtime: LessonRuntime, snap: SimSnapshot, dt: number): 
     );
     runtime.phaseData.turned = turned;
     setObj(runtime, "p2", turned / 90, turned >= 85);
-    runtime.cues = [
-      {
-        id: "p2",
-        severity: Math.abs(ac.altMslFt - 2800) > altTol ? "hint" : "info",
-        message:
-          turned < 85
-            ? `Phase 2: turn ~90° (${Math.round(turned)}°). Hold height — bank costs lift.`
-            : "Roll out wings level.",
-      },
-    ];
+    setCues(
+      runtime,
+      snap,
+      dt,
+      "level",
+      [
+        {
+          id: "p2",
+          severity: Math.abs(ac.altMslFt - 2800) > altTol ? "hint" : "info",
+          message:
+            turned < 85
+              ? `Phase 2: turn ~90° (${Math.round(turned)}°). Hold height — bank costs lift.`
+              : "Roll out wings level.",
+        },
+      ],
+      { ignoreBank: turned < 85 },
+    );
     if (turned >= 85 && absBank <= bankOut) {
       runtime.holdAccumS += dt;
       if (runtime.holdAccumS >= 5) {
@@ -824,7 +1115,7 @@ function updateCombined(runtime: LessonRuntime, snap: SimSnapshot, dt: number): 
   setObj(runtime, "p3", prog, false);
   const iasHot = ac.iasKts > (p.iasMaxKts ?? 118);
   if (ac.altMslFt > target + altTol) {
-    runtime.cues = [
+    setCues(runtime, snap, dt, "descent", [
       {
         id: "p3",
         severity: iasHot ? "warn" : "info",
@@ -832,17 +1123,17 @@ function updateCombined(runtime: LessonRuntime, snap: SimSnapshot, dt: number): 
           ? `Speed ${Math.round(ac.iasKts)} kt — don't dive it off. Reduce power.`
           : "Phase 3: descend toward 2200 ft.",
       },
-    ];
+    ]);
     runtime.holdAccumS = 0;
   } else if (Math.abs(ac.altMslFt - target) <= altTol && Math.abs(ac.vsFpm) <= vsTol && !iasHot) {
     runtime.holdAccumS += dt;
-    runtime.cues = [
+    setCues(runtime, snap, dt, "level", [
       {
         id: "p3",
         severity: "info",
         message: `Level at 2200 — hold ${Math.floor(runtime.holdAccumS)}/${holdNeed}s`,
       },
-    ];
+    ]);
     setObj(runtime, "p3", 0.5 + 0.5 * (runtime.holdAccumS / holdNeed), runtime.holdAccumS >= holdNeed);
     const turnFrac = Math.min(1, (runtime.phaseData.turned ?? 90) / 90);
     runtime.score = Math.round(30 + 35 * turnFrac + 35 * Math.min(1, runtime.holdAccumS / holdNeed));
@@ -851,17 +1142,19 @@ function updateCombined(runtime: LessonRuntime, snap: SimSnapshot, dt: number): 
       pass(runtime, `Passed Combined Maneuvers — score ${runtime.score}.`);
     }
   } else {
-    runtime.cues = [{ id: "p3", severity: "hint", message: "Capture 2200 ft and level off without overspeeding." }];
+    setCues(runtime, snap, dt, "level", [
+      { id: "p3", severity: "hint", message: "Capture 2200 ft and level off without overspeeding." },
+    ]);
     runtime.score = Math.max(runtime.score, 65 + Math.round(prog * 25));
   }
   return runtime;
 }
 
 function updateAxisDemo(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const need = runtime.def.params.axisHoldSeconds ?? 2;
+  const need = activeParams(runtime).axisHoldSeconds ?? 2;
   const c = snap.controls;
   const ac = snap.aircraft;
-  if (hardFailCheck(runtime, snap, runtime.def.params.targetAltMslFt ?? 2500)) return runtime;
+  if (hardFailCheck(runtime, snap, activeParams(runtime).targetAltMslFt ?? 2500)) return runtime;
 
   // phase 0 pitch, 1 roll, 2 yaw
   const phases = [
@@ -884,8 +1177,8 @@ function updateAxisDemo(runtime: LessonRuntime, snap: SimSnapshot, dt: number): 
     {
       id: "yaw",
       cue: "Rudder: hold right (E) then left (Q), ~2s each.",
-      up: () => c.yaw > 0.4,
-      down: () => c.yaw < -0.4,
+      up: () => c.yaw > 0.15,
+      down: () => c.yaw < -0.15,
       upKey: "yawR",
       downKey: "yawL",
     },
@@ -940,8 +1233,8 @@ function updateAxisDemo(runtime: LessonRuntime, snap: SimSnapshot, dt: number): 
 }
 
 function updateEnergy(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const p = runtime.def.params;
-  const target = p.targetAltMslFt ?? runtime.def.initial.altMslFt;
+  const p = activeParams(runtime);
+  const target = p.targetAltMslFt ?? activeInitial(runtime).altMslFt;
   if (hardFailCheck(runtime, snap, target)) return runtime;
 
   const ac = snap.aircraft;
@@ -1031,8 +1324,8 @@ function updateEnergy(runtime: LessonRuntime, snap: SimSnapshot, dt: number): Le
 }
 
 function updateStallRecovery(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const p = runtime.def.params;
-  const startAlt = runtime.def.initial.altMslFt;
+  const p = activeParams(runtime);
+  const startAlt = activeInitial(runtime).altMslFt;
   if (hardFailCheck(runtime, snap, startAlt)) return runtime;
 
   const ac = snap.aircraft;
@@ -1172,7 +1465,7 @@ function hdgOn(current: number, target: number, tol: number): boolean {
 }
 
 function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): LessonRuntime {
-  const p = runtime.def.params;
+  const p = activeParams(runtime);
   const rwy = p.runwayHeadingDeg ?? 60;
   const pat = p.patternAltMslFt ?? 1100;
   const endAt = circuitEndPhase(p.circuitEnd);
@@ -1207,7 +1500,7 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
     runtime.holdAccumS = 0;
   };
   const nextHoopPhase = (): number | null => {
-    const course = courseForLesson(runtime.def.params.courseId ?? runtime.def.id);
+    const course = courseForLesson(activeParams(runtime).courseId ?? runtime.def.id);
     const next = course?.hoops[runtime.phaseData.nextHoop ?? 0];
     return next ? circuitHoopPhase(next.id) : null;
   };
@@ -1247,16 +1540,25 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
   if (runtime.phase === 0) {
     const sped = ac.iasKts / rotateAt;
     setObj(runtime, "roll", clamp01(sped), ac.iasKts >= rotateAt * 0.7);
-    runtime.cues = [
+    const hdgOff = headingDiff(rwy, ac.headingTrueDeg);
+    const rudderHint =
+      practiceLevelOf(snap) === "easy"
+        ? ""
+        : ac.iasKts > 18 && hdgOff < -6
+          ? " Nose is going left — a little right rudder (E) to stay on 060."
+          : ac.iasKts > 18 && hdgOff > 8
+            ? " Nose is right of 060 — a little left rudder (Q)."
+            : "";
+    setCues(runtime, snap, dt, "takeoff", [
       {
         id: "roll",
         severity: "info",
         message:
           ac.iasKts < 15
-            ? "Full power (hold Shift, or tap 9). Stay roughly on heading 060. Q/E steers on the ground."
-            : `Rolling — ${Math.round(ac.iasKts)} kt. At ~${rotateAt} kt ease the nose up (S) to rotate.`,
+            ? "Full power (hold Shift, or tap 9). Stay on 060 with rudder (Q/E)."
+            : `Rolling — ${Math.round(ac.iasKts)} kt. At ~${rotateAt} kt ease the nose up (S) to rotate.${rudderHint}`,
       },
-    ];
+    ]);
     runtime.score = Math.round(clamp01(sped) * 15);
     if (ac.iasKts >= rotateAt * 0.85 && snap.controls.pitch > 0.15) {
       markDone("roll");
@@ -1302,7 +1604,7 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
       ? ac.altMslFt >= climbAlt - altTol
       : ac.altMslFt >= climbAlt && ac.vsFpm > 100;
     setObj(runtime, "climbout", clamp01((ac.altMslFt - 99) / Math.max(climbAlt - 99, 200)), climbed);
-    runtime.cues = [
+    setCues(runtime, snap, dt, "climb", [
       {
         id: "cl",
         severity: ac.stallWarning ? "warn" : "info",
@@ -1310,7 +1612,7 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
           ? "Good height. Fly through the 1100 ft ring, then turn left."
           : `Climb through ${Math.round(climbAlt)} ft (now ${Math.round(ac.altMslFt)}). The first ring is at pattern height — do not turn early.`,
       },
-    ];
+    ]);
     if (climbed) runtime.holdAccumS += dt;
     else runtime.holdAccumS = 0;
     runtime.score = Math.max(runtime.score, 25 + Math.round(clamp01((ac.altMslFt - 99) / 400) * 15));
@@ -1352,7 +1654,7 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
       headingDiff(dwh, ac.headingTrueDeg) < -15 && headingDiff(dwh, ac.headingTrueDeg) > -150;
     setObj(runtime, "downwind", onHdg && onAlt && spacingOk ? 1 : onHdg || onAlt ? 0.5 : 0.2, false);
 
-    runtime.cues = [
+    setCues(runtime, snap, dt, "level", [
       downwindCue({
         rightM,
         alongM,
@@ -1366,7 +1668,7 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
         holdS: runtime.holdAccumS,
         needsExtend,
       }),
-    ];
+    ]);
     if (onHdg && onAlt && spacingOk) runtime.holdAccumS += dt;
     else runtime.holdAccumS = Math.max(0, runtime.holdAccumS - dt * 0.3);
     runtime.score = Math.max(runtime.score, 55 + Math.round(Math.min(1, runtime.holdAccumS / 5) * 10));
@@ -1474,22 +1776,31 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
     const onApproach = onFinalApproach(alongM);
     const stable = onHdg && descending && iasOk && !ac.stallWarning && linedUp && onApproach;
     setObj(runtime, "final", stable ? 1 : onHdg ? 0.55 : 0.2, false);
-    runtime.cues = [
-      finalCue({
-        alongM,
-        rightM,
-        onHdg,
-        linedUp,
-        descending,
-        iasOk,
-        iasKts: ac.iasKts,
-        stallWarning: ac.stallWarning,
-        onApproach,
-        holdS: runtime.holdAccumS,
-        rwy,
-        headingTrueDeg: ac.headingTrueDeg,
-      }),
-    ];
+    noteLandingFlaps(runtime, snap);
+    const flapMin = landingFlapsMin(runtime, snap);
+    const needFlaps = flapMin > 0 && !(runtime.phaseData.hadFlaps ?? 0);
+    setCues(runtime, snap, dt, "descent", [
+      needFlaps
+        ? {
+            id: "flaps",
+            severity: "hint",
+            message: "Landing flaps: press F twice (20°). They add drag so you can fly ~70 kt without a steep nose.",
+          }
+        : finalCue({
+            alongM,
+            rightM,
+            onHdg,
+            linedUp,
+            descending,
+            iasOk,
+            iasKts: ac.iasKts,
+            stallWarning: ac.stallWarning,
+            onApproach,
+            holdS: runtime.holdAccumS,
+            rwy,
+            headingTrueDeg: ac.headingTrueDeg,
+          }),
+    ]);
     if (stable) runtime.holdAccumS += dt;
     else runtime.holdAccumS = Math.max(0, runtime.holdAccumS - dt * 0.2);
     runtime.score = Math.max(runtime.score, 80 + Math.round(Math.min(1, runtime.holdAccumS / 5) * 8));
@@ -1673,6 +1984,18 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
       );
       return runtime;
     }
+    if (landingFlapsMin(runtime, snap) > 0 && !(runtime.phaseData.hadFlaps ?? 0)) {
+      const requireFlaps = practiceLevelOf(snap) === "advanced" && !activeParams(runtime).flapsTeach;
+      if (requireFlaps) {
+        fail(
+          runtime,
+          "On the paint, but flaps were still up. Press F twice on final for 20° — then you can fly about 70 kt without a steep nose.",
+        );
+        return runtime;
+      }
+      runtime.powerMissSec = runtime.powerMissSec ?? {};
+      runtime.powerMissSec["flaps-up"] = Math.max(runtime.powerMissSec["flaps-up"] ?? 0, 3);
+    }
     const touchIas = runtime.phaseData.touchIas ?? ac.iasKts;
     const approachIas = Math.max(runtime.phaseData.shortFinalPeakIas ?? 0, runtime.phaseData.finalPeakIas ?? 0, touchIas);
     const fast = touchIas > 85 || approachIas > 95;
@@ -1696,6 +2019,7 @@ function updateCircuit(runtime: LessonRuntime, snap: SimSnapshot, dt: number): L
 
   if (ac.pitchDeg > 2 && ac.altMslFt < 250 && ac.vsFpm > -700) runtime.phaseData.flared = 1;
   setObj(runtime, "landing", ac.altMslFt < 300 ? 0.45 : 0.2, false);
+  noteLandingFlaps(runtime, snap);
   runtime.cues = [landingCue({ rightM, altMslFt: ac.altMslFt, stallWarning: ac.stallWarning })];
   runtime.score = Math.max(runtime.score, 88);
   return runtime;

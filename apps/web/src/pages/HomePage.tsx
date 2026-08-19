@@ -62,8 +62,8 @@ export function HomePage({ progress, onProgressChange }: Props) {
     <main className="page hero">
       <h1>Learn to fly, one skill at a time</h1>
       <p>
-        Master a light trainer at <strong>{YPJT_ARP.name}</strong>. Start with ground school, then
-        basic maneuvers, then circuits at runway 06. Later lessons get tighter.
+        Master a light trainer at <strong>{YPJT_ARP.name}</strong>. Twelve required rounds — two or
+        three points each — then optional challenges. Fail a bit, read why, try that bit again.
       </p>
       <p className="muted">
         Aircraft: {AIRCRAFT.displayName}. Training-game fidelity — not dual instruction.
@@ -94,12 +94,13 @@ export function HomePage({ progress, onProgressChange }: Props) {
               const passed = isPassed(progress, id);
               const result = progress?.lessons[id];
               return (
-                <article key={id} className={`card lesson-card ${!unlocked ? "locked" : ""} ${passed ? "passed" : ""}`}>
+                <article key={id} className={`card lesson-card ${!unlocked ? "locked" : ""} ${passed ? "passed" : ""} ${lesson.challenge ? "challenge" : ""}`}>
                   <h2>
                     {id} · {lesson.title}
                   </h2>
                   <p>{lesson.summary}</p>
                   <p className="muted" style={{ fontSize: "0.85rem" }}>
+                    {lesson.challenge ? "Optional challenge · " : ""}
                     {lesson.estMinutes > 0 ? `~${lesson.estMinutes} min · ` : ""}
                     {lesson.kind}
                     {passed ? ` · score ${result?.score ?? "—"}` : unlocked ? " · available" : " · locked"}
@@ -147,6 +148,53 @@ export function HomePage({ progress, onProgressChange }: Props) {
           <p className="muted">
             {APP_VERSION} · {CONTENT_HASH}. Audio is stall horn only.
           </p>
+          <p style={{ margin: "0.75rem 0 0.35rem" }}>
+            <strong>Practice level</strong>
+          </p>
+          <p className="muted" style={{ marginTop: 0 }}>
+            Start on Easy. Add flaps, then feet, when the rest feels familiar.
+          </p>
+          <div className="practice-levels">
+            {(
+              [
+                {
+                  id: "easy" as const,
+                  title: "Easy — attitude",
+                  blurb: "Bank turns you. Flaps and rudder are optional.",
+                },
+                {
+                  id: "medium" as const,
+                  title: "Medium — flaps",
+                  blurb: "Two notches on landing. Rudder is coached, not required.",
+                },
+                {
+                  id: "advanced" as const,
+                  title: "Advanced — feet and flaps",
+                  blurb: "Keep the slip ball in. Flaps required on every landing.",
+                },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={progress?.settings.practiceLevel === opt.id ? "primary" : undefined}
+                disabled={!progress}
+                onClick={() => {
+                  if (!progress) return;
+                  const next = {
+                    ...progress,
+                    settings: { ...progress.settings, practiceLevel: opt.id },
+                  };
+                  void saveProgress(next).then(() => onProgressChange(next));
+                }}
+              >
+                <strong>{opt.title}</strong>
+                <span className="muted" style={{ display: "block", fontSize: "0.82rem" }}>
+                  {opt.blurb}
+                </span>
+              </button>
+            ))}
+          </div>
           <label className="mute-row">
             <input type="checkbox" checked={muted} onChange={toggleMute} />
             Mute stall horn

@@ -561,16 +561,29 @@ export function concatCourses(id: string, title: string, parts: Course[]): Cours
  */
 export function courseForLesson(lessonId: string): Course | null {
   switch (lessonId) {
+    case "M3-A":
     case "M3-L01":
-      return sliceCourse(buildCircuitCourse("bronze"), ["climbout", "upwind"]);
-    case "M3-L02":
+    case "M3-L02": {
+      if (lessonId === "M3-L01") return sliceCourse(buildCircuitCourse("bronze"), ["climbout", "upwind"]);
+      if (lessonId === "M3-L02") {
+        return sliceCourse(buildCircuitCourse("bronze"), [
+          "upwind",
+          "xwind-aim",
+          "xwind-end",
+          "dw-aim",
+          "dw-establish",
+        ]);
+      }
       return sliceCourse(buildCircuitCourse("bronze"), [
+        "climbout",
         "upwind",
         "xwind-aim",
         "xwind-end",
         "dw-aim",
         "dw-establish",
       ]);
+    }
+    case "M3-B":
     case "M3-L03": {
       const raw = sliceCourse(buildCircuitCourse("bronze"), [
         "dw-extend",
@@ -592,16 +605,21 @@ export function courseForLesson(lessonId: string): Course | null {
     }
     case "M3-L04":
       return buildLandingFinalCourse();
+    case "M3-C":
     case "M3-L05":
       return { ...buildCircuitCourse("bronze"), loop: false };
+    case "M3-CH":
     case "M3-PROF":
       return { ...buildCircuitCourse("silver"), loop: false };
+    case "M4-A":
     case "M4-L01":
       return buildGoAroundCourse();
     case "M4-L02":
       return sliceCourse(buildCircuitCourse("bronze"), ["short-final"]);
+    case "M4-B":
     case "M4-L04":
       return sliceCourse(buildCircuitCourse("bronze"), ["mid-final", "short-final"]);
+    case "M4-CH":
     case "M4-PROF": {
       const circuit = buildCircuitCourse("silver");
       // After a go-around you are already climbing — do not send them through

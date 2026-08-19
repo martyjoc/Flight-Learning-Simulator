@@ -1,5 +1,12 @@
 import { CIRCUIT, positionOnCircuit } from "@fls/sim-core";
-import type { AnyLessonDef, FlightLessonDef, GroundLessonDef, LessonMeta } from "./types.js";
+import type {
+  AnyLessonDef,
+  FlightLessonDef,
+  GroundLessonDef,
+  LessonMeta,
+  LessonStage,
+  QuizQuestion,
+} from "./types.js";
 
 const flightInit = (
   partial: Partial<FlightLessonDef["initial"]> & Pick<FlightLessonDef["initial"], "altMslFt" | "throttle">,
@@ -61,6 +68,7 @@ export const M0_L03: FlightLessonDef = {
   briefing: [
     "You start in stable flight. The coach will ask for each control in turn.",
     "Hold the requested input for a couple of seconds so you feel the attitude change.",
+    "Rudder (Q/E) yaws the nose. It does not bank the wings — bank (A/D) is what turns you. A little rudder keeps the nose with the bank.",
     "Notice that pitching up bleeds airspeed and pitching down makes it rise — that is energy.",
     "Small inputs are enough — this is exploration, not precision flying yet.",
   ],
@@ -251,6 +259,8 @@ export const M1_L05: FlightLessonDef = {
   requires: "M1-L04",
   briefing: [
     "From straight and level, roll to about 30° bank and turn through 180°.",
+    "E is the right pedal: it yaws the yellow nose to YOUR right. Q yaws it left. Bank (A/D) is what curves the path you fly.",
+    "The camera follows where you are going. If the nose points off that path, the ball walks out — chase it with Q/E until nose and path match.",
     "In a bank the wing must work harder, so you will sink unless you ease the nose up a little (S) — that is “back pressure,” not extra throttle.",
     "A bit of S holds height; too much S bleeds speed. Add a touch of power (Shift) only if airspeed starts to fall.",
     "Hold altitude ±100 ft. Roll out within about 12° of the reciprocal heading.",
@@ -1080,73 +1090,424 @@ export const SB_PRACTICE: FlightLessonDef = {
   },
 };
 
+function stageFrom(
+  id: string,
+  label: string,
+  src: FlightLessonDef,
+  opts?: {
+    respawn?: boolean;
+    briefing?: string[];
+    courseId?: string;
+    initial?: FlightLessonDef["initial"];
+    params?: Partial<FlightLessonDef["params"]>;
+  },
+): LessonStage {
+  return {
+    id,
+    label,
+    mode: src.mode,
+    briefing: opts?.briefing ?? src.briefing.slice(0, 2),
+    initial: opts?.initial ?? src.initial,
+    respawn: opts?.respawn,
+    hardFailAltFt: src.hardFailAltFt,
+    params: {
+      ...src.params,
+      ...opts?.params,
+      courseId: opts?.courseId ?? src.params.courseId,
+    },
+  };
+}
+
+function compoundFlight(
+  partial: Omit<FlightLessonDef, "kind" | "mode" | "initial" | "hardFailAltFt" | "params"> & {
+    stages: [LessonStage, ...LessonStage[]];
+  },
+): FlightLessonDef {
+  const first = partial.stages[0];
+  return {
+    kind: "flight",
+    mode: first.mode,
+    initial: first.initial ?? flightInit({ altMslFt: 2000, throttle: 0.65 }),
+    hardFailAltFt: first.hardFailAltFt ?? 800,
+    params: first.params,
+    allowStageRetry: true,
+    ...partial,
+  };
+}
+
+const CROSSWIND_PREFLIGHT: QuizQuestion[] = [
+  { q: "A wind from the left on final will try to push you…", options: ["Left of the runway", "Right of the runway", "Straight up"], answer: 1 },
+  { q: "Crabbing means…", options: ["Pointing the nose into the wind", "Only using more throttle", "Raising both wings"], answer: 0 },
+  { q: "If the approach is drifting badly and you cannot stay lined up, you should…", options: ["Force the landing anyway", "Go around", "Close your eyes"], answer: 1 },
+];
+
+/** Campaign M0 — one ground school + controls in motion. */
+export const M0_A: GroundLessonDef = {
+  id: "M0-A",
+  moduleId: "M0",
+  title: "Ground School",
+  kind: "ground",
+  groundType: "ground-school",
+  summary: "Controls, axes, instruments, and a short checklist — the hangar brief before you fly.",
+  estMinutes: 18,
+  requires: null,
+  briefing: [
+    "Four short steps: find the controls, name the axes, read the six-pack, walk a do–verify checklist.",
+    "This is a game for practice — not dual instruction and not a licence course.",
+  ],
+};
+
+export const M0_B: FlightLessonDef = {
+  ...M0_L03,
+  id: "M0-B",
+  title: "Controls in Motion",
+  requires: "M0-A",
+  requiresAny: undefined,
+  summary: "Feel pitch, roll, and yaw from a stable demo flight — three axes in one hop.",
+  allowStageRetry: true,
+};
+
+export const M1_A: FlightLessonDef = compoundFlight({
+  id: "M1-A",
+  moduleId: "M1",
+  title: "Attitude and Power",
+  summary: "Climb to 2000 ft and hold straight and level, then keep height while capturing ~90 kt with power.",
+  estMinutes: 16,
+  requires: "M0-B",
+  briefing: [
+    "Two points this round. First: climb to 2000 ft, wings level, heading 060, and hold it.",
+    "Climb picture: near-full power, pitch 5–10°. Level picture: about 50% power, pitch and wings level.",
+    "Then you will start a bit fast — keep 2000 ft and use throttle to settle near 90 kt.",
+  ],
+  stages: [
+    stageFrom("sl", "Straight & level", M1_L01),
+    stageFrom("pwr", "Power for airspeed", M1_L02, { respawn: true }),
+  ],
+});
+
+export const M1_B: FlightLessonDef = compoundFlight({
+  id: "M1-B",
+  moduleId: "M1",
+  title: "Climb and Descent",
+  summary: "Climb to 3000 and level off, then descend back to 2000 without overspeeding.",
+  estMinutes: 16,
+  requires: "M1-A",
+  briefing: [
+    "Two points. Climb 2000 → 3000 and level off. Then descend 3000 → 2000 and level off.",
+    "Climb: near-full power, pitch 5–10°. Level: about 50% power, pitch 0°.",
+    "Descent: 20% or less (idle is fine), pitch about −4°. More power and speed runs away.",
+  ],
+  stages: [
+    stageFrom("climb", "Climb", M1_L03),
+    stageFrom("descent", "Descent", M1_L04),
+  ],
+});
+
+export const M1_C: FlightLessonDef = compoundFlight({
+  id: "M1-C",
+  moduleId: "M1",
+  title: "Turns",
+  summary: "A medium 180° turn, then string climb / turn / descend together.",
+  estMinutes: 18,
+  requires: "M1-B",
+  briefing: [
+    "First: roll to about 30° bank, turn 180°. E yaws the yellow nose right; Q left. Bank curves the path.",
+    "If the nose is not pointing where you are going, the slip ball walks out — Q if it is left, E if it is right.",
+    "Same pictures: climb = near-full / 5–10°, level = ~50% / 0°, descent = 20% or less / −4°.",
+    "Then a three-part box: climb and level, turn 90°, descend and level.",
+  ],
+  stages: [
+    stageFrom("turn", "Medium turn", M1_L05),
+    stageFrom("box", "Combined", M1_L06, { respawn: true }),
+  ],
+});
+
+export const M1_CH: FlightLessonDef = {
+  ...M1_PROF,
+  id: "M1-CH",
+  title: "Module 1 Challenge",
+  summary: "Optional. Tight S&L, assist off, light gusts — not required to continue.",
+  requires: "M1-C",
+  requiresAny: undefined,
+  challenge: true,
+  allowStageRetry: true,
+};
+
+export const M2_A: FlightLessonDef = compoundFlight({
+  id: "M2-A",
+  moduleId: "M2",
+  title: "Energy and Slow Flight",
+  summary: "Pitch trades speed for height, then hold 58–70 kt without stalling.",
+  estMinutes: 16,
+  requires: "M1-C",
+  requiresAny: ["M1-C", "M1-CH"],
+  briefing: [
+    "Leave the throttle alone first: pitch up to bleed speed, pitch down to get it back, recapture height.",
+    "Then slow to 58–70 kt and hold 2400 ft. If the horn sounds, lower the nose first.",
+  ],
+  stages: [
+    stageFrom("energy", "Energy trade", M2_L01),
+    stageFrom("slow", "Slow flight", M2_L02, { respawn: true }),
+  ],
+});
+
+export const M2_B: FlightLessonDef = compoundFlight({
+  id: "M2-B",
+  moduleId: "M2",
+  title: "Stall",
+  summary: "Recover on the first horn, then hold the warning briefly and recover with limited height loss.",
+  estMinutes: 16,
+  requires: "M2-A",
+  briefing: [
+    "First stall: recover on the first horn — nose down, then power.",
+    "Second: hold the horn about 1.5 s, then a clean recovery. Climbing out too soon can stall you again.",
+  ],
+  stages: [
+    stageFrom("first", "First indication", M2_L03),
+    stageFrom("held", "Held recovery", M2_L04, { respawn: true }),
+  ],
+});
+
+export const M2_CH: FlightLessonDef = {
+  ...M2_PROF,
+  id: "M2-CH",
+  title: "Module 2 Challenge",
+  summary: "Optional. No assist, light gusts, tighter height-loss limit.",
+  requires: "M2-B",
+  requiresAny: undefined,
+  challenge: true,
+  allowStageRetry: true,
+};
+
+export const M3_A: FlightLessonDef = compoundFlight({
+  id: "M3-A",
+  moduleId: "M3",
+  title: "Into the Pattern",
+  summary: "Take off on 06 and fly left-hand to downwind. Then the same again from the numbers, with a crosswind.",
+  estMinutes: 16,
+  requires: "M2-B",
+  requiresAny: ["M2-B", "M2-CH"],
+  briefing: [
+    "Part 1 — calm. Full power. The nose wants to wander left on the roll — a little right rudder (E) holds 060.",
+    "Rotate at ~55 kt, climb, then left onto crosswind and downwind at 1100 ft.",
+    "Fly through the rings. The round pauses when you have a left downwind — you do not land yet.",
+    "Part 2 starts back on the numbers with a left crosswind. Same path; point a little into wind so LAT stays honest.",
+  ],
+  stages: [
+    stageFrom("to", "Calm takeoff to downwind", M3_L01, {
+      courseId: "M3-A",
+      briefing: [
+        "Calm wind. Take off on 06, climb through the first rings, then left to downwind at 1100 ft.",
+        "Do not land. The round will pause when the downwind rings are done.",
+      ],
+      params: { circuitEnd: "downwind" },
+    }),
+    stageFrom("xw", "Same again with a crosswind", M3_L01, {
+      respawn: true,
+      courseId: "M3-A",
+      initial: {
+        ...M3_L01.initial,
+        windFromDegTrue: 330,
+        windSpeedKts: 10,
+        windGustKts: 3,
+      },
+      briefing: [
+        "Back on the numbers. Wind is from 330 at 10 kt — a left crosswind on 06.",
+        "Same path: take off, rings, left downwind at 1100. Crab a little left (about 050–055) so the wind does not shove you right of the strip.",
+      ],
+      params: { circuitEnd: "downwind" },
+    }),
+  ],
+});
+
+export const M3_B: FlightLessonDef = compoundFlight({
+  id: "M3-B",
+  moduleId: "M3",
+  title: "Approach and Land",
+  summary: "From downwind, fly base and a stable final, then flare and settle on the grey runway.",
+  estMinutes: 16,
+  requires: "M3-A",
+  briefing: [
+    "Start on downwind. Descend through the rings onto base and final — do not dive for a ring.",
+    "On the landing: F twice for 20° flap. They add lift and drag — you can fly about 70 kt without a high nose, and the descent stays manageable.",
+    "Then a short-final flare: hold-off with S, land on the paint, stay down a couple of seconds.",
+  ],
+  stages: [
+    stageFrom("app", "Base & final", M3_L03, { courseId: "M3-L03" }),
+    stageFrom("land", "Landing", M3_L04, {
+      respawn: true,
+      courseId: "M3-L04",
+      params: { flapsTeach: true, flapsMin: 2 / 3 },
+    }),
+  ],
+});
+
+export const M3_C: FlightLessonDef = {
+  ...M3_L05,
+  id: "M3-C",
+  title: "Full Circuit",
+  requires: "M3-B",
+  requiresAny: undefined,
+  summary: "One complete left-hand circuit: takeoff, downwind at 1100, final, land.",
+  allowStageRetry: true,
+  briefing: [
+    ...M3_L05.briefing,
+    "On final: F twice (20° flap). A clean landing with flaps up will not count from here on.",
+  ],
+  params: { ...M3_L05.params, flapsMin: 2 / 3 },
+};
+
+export const M3_CH: FlightLessonDef = {
+  ...M3_PROF,
+  id: "M3-CH",
+  title: "Module 3 Challenge",
+  summary: "Optional. Assist off, tighter landing. Not required to continue.",
+  requires: "M3-C",
+  requiresAny: undefined,
+  challenge: true,
+  allowStageRetry: true,
+  params: { ...M3_PROF.params, flapsMin: 2 / 3 },
+};
+
+export const M4_A: FlightLessonDef = compoundFlight({
+  id: "M4-A",
+  moduleId: "M4",
+  title: "Refuse or Settle",
+  summary: "Go around from a bad final, then settle a short-final landing without bouncing back up.",
+  estMinutes: 14,
+  requires: "M3-C",
+  requiresAny: ["M3-C", "M3-CH", "M3-B"],
+  briefing: [
+    "First: this final is no good. Full power, climb away. Do not land it.",
+    "Then a very short final: F twice for 20° flap, idle, flare, stay down. A bounce is recoverable if you hold the flare or go around.",
+  ],
+  stages: [
+    stageFrom("ga", "Go-around", M4_L01, { courseId: "M4-L01" }),
+    stageFrom("settle", "Settle the landing", M4_L02, {
+      respawn: true,
+      courseId: "M4-L02",
+      params: { flapsMin: 2 / 3 },
+    }),
+  ],
+});
+
+export const M4_B: FlightLessonDef = {
+  ...M4_L04,
+  id: "M4-B",
+  title: "Crosswind",
+  requires: "M4-A",
+  requiresAny: undefined,
+  summary: "Three quick ideas, then crab back to the strip in a 12 kt left crosswind and land.",
+  allowStageRetry: true,
+  briefing: [
+    "A short quiz first — crab, drift, and when to go around.",
+    ...M4_L04.briefing,
+    "F twice on final (20° flap) before you land.",
+  ],
+  params: { ...M4_L04.params, flapsMin: 2 / 3 },
+  preflightQuiz: {
+    title: "Crosswind ideas",
+    passFraction: 0.66,
+    questions: CROSSWIND_PREFLIGHT,
+  },
+};
+
+export const M4_CH: FlightLessonDef = {
+  ...M4_PROF,
+  id: "M4-CH",
+  title: "Module 4 Challenge",
+  summary: "Optional. Go around, then a full circuit to land. Assist off.",
+  requires: "M4-B",
+  requiresAny: undefined,
+  challenge: true,
+  allowStageRetry: true,
+  params: { ...M4_PROF.params, flapsMin: 2 / 3 },
+};
+
+export const SB_PRACTICE_V2: FlightLessonDef = {
+  ...SB_PRACTICE,
+  requires: "M1-B",
+  requiresAny: ["M1-B", "M1-C", "M1-CH"],
+};
+
+export const SB_CIRCUITS_V2: FlightLessonDef = {
+  ...SB_CIRCUITS,
+  requires: "M3-A",
+  requiresAny: ["M3-A", "M3-C", "M3-CH"],
+};
+
+export const SB_HOOPS_BRONZE_V2: FlightLessonDef = {
+  ...SB_HOOPS_BRONZE,
+  requires: "M1-B",
+  requiresAny: ["M1-B", "M1-C", "M1-CH"],
+};
+
+export const SB_HOOPS_SILVER_V2: FlightLessonDef = {
+  ...SB_HOOPS_SILVER,
+  requires: "M3-A",
+  requiresAny: ["M3-A", "M3-C", "M3-CH"],
+};
+
+export const SB_HOOPS_GOLD_V2: FlightLessonDef = {
+  ...SB_HOOPS_GOLD,
+  requires: "M3-C",
+  requiresAny: ["M3-C", "M3-CH", "M4-CH"],
+};
+
 export const ALL_LESSONS: AnyLessonDef[] = [
-  M0_L01,
-  M0_L02,
-  M0_L03,
-  M0_L04,
-  M0_L05,
-  M0_PROF,
-  M1_L01,
-  M1_L02,
-  M1_L03,
-  M1_L04,
-  M1_L05,
-  M1_L06,
-  M1_PROF,
-  M2_L01,
-  M2_L02,
-  M2_L03,
-  M2_L04,
-  M2_PROF,
-  M3_L01,
-  M3_L02,
-  M3_L03,
-  M3_L04,
-  M3_L05,
-  M3_PROF,
-  M4_L01,
-  M4_L02,
-  M4_L03,
-  M4_L04,
-  M4_PROF,
-  SB_PRACTICE,
-  SB_CIRCUITS,
-  SB_HOOPS_BRONZE,
-  SB_HOOPS_SILVER,
-  SB_HOOPS_GOLD,
+  M0_A,
+  M0_B,
+  M1_A,
+  M1_B,
+  M1_C,
+  M1_CH,
+  M2_A,
+  M2_B,
+  M2_CH,
+  M3_A,
+  M3_B,
+  M3_C,
+  M3_CH,
+  M4_A,
+  M4_B,
+  M4_CH,
+  SB_PRACTICE_V2,
+  SB_CIRCUITS_V2,
+  SB_HOOPS_BRONZE_V2,
+  SB_HOOPS_SILVER_V2,
+  SB_HOOPS_GOLD_V2,
 ];
 
 export const MODULES: { id: string; title: string; description: string; lessonIds: string[] }[] = [
   {
     id: "M0",
-    title: "Module 0 · Ground School Lite",
-    description: "Controls, axes, instruments, and checklist habits — before precision flying.",
-    lessonIds: ["M0-L01", "M0-L02", "M0-L03", "M0-L04", "M0-L05", "M0-PROF"],
+    title: "Module 0 · Ground school",
+    description: "Hangar brief, then feel the three axes in the air.",
+    lessonIds: ["M0-A", "M0-B"],
   },
   {
     id: "M1",
-    title: "Module 1 · Basic Maneuvers",
-    description: "Straight & level, power, climbs, descents, and medium turns — tolerances tighten as you go.",
-    lessonIds: ["M1-L01", "M1-L02", "M1-L03", "M1-L04", "M1-L05", "M1-L06", "M1-PROF"],
+    title: "Module 1 · Basic maneuvers",
+    description: "Attitude, power, climb/descent, and turns — two or three points per round.",
+    lessonIds: ["M1-A", "M1-B", "M1-C", "M1-CH"],
   },
   {
     id: "M2",
-    title: "Module 2 · Energy, Slow Flight & Stalls",
-    description: "Pitch trades speed for height. Then slow flight, stall recognition, and recovery.",
-    lessonIds: ["M2-L01", "M2-L02", "M2-L03", "M2-L04", "M2-PROF"],
+    title: "Module 2 · Energy and stalls",
+    description: "Pitch trades speed for height. Then slow flight and stall recovery.",
+    lessonIds: ["M2-A", "M2-B", "M2-CH"],
   },
   {
     id: "M3",
-    title: "Module 3 · Takeoff, Circuit & Landing",
-    description: "Runway 06 left-hand circuit at Jandakot — takeoff, pattern legs, then land.",
-    lessonIds: ["M3-L01", "M3-L02", "M3-L03", "M3-L04", "M3-L05", "M3-PROF"],
+    title: "Module 3 · Circuit",
+    description: "Takeoff into the Jandakot 06 pattern, then land, then one full circuit.",
+    lessonIds: ["M3-A", "M3-B", "M3-C", "M3-CH"],
   },
   {
     id: "M4",
-    title: "Module 4 · Go-Around & Crosswind",
-    description: "Refuse a bad landing, settle a bounce, then land with a light crosswind.",
-    lessonIds: ["M4-L01", "M4-L02", "M4-L03", "M4-L04", "M4-PROF"],
+    title: "Module 4 · Go-around and crosswind",
+    description: "Refuse a bad landing, settle a bounce, then land with a crosswind.",
+    lessonIds: ["M4-A", "M4-B", "M4-CH"],
   },
   {
     id: "SB",
@@ -1162,8 +1523,66 @@ export const MODULES: { id: string; title: string; description: string; lessonId
   },
 ];
 
+/** Old catalog ids → new campaign rounds (bookmarks + progress migration). */
+export const LEGACY_LESSON_IDS: Record<string, string> = {
+  "M0-L01": "M0-A",
+  "M0-L02": "M0-A",
+  "M0-L04": "M0-A",
+  "M0-L05": "M0-A",
+  "M0-PROF": "M0-A",
+  "M0-L03": "M0-B",
+  "M1-L01": "M1-A",
+  "M1-L02": "M1-A",
+  "M1-L03": "M1-B",
+  "M1-L04": "M1-B",
+  "M1-L05": "M1-C",
+  "M1-L06": "M1-C",
+  "M1-PROF": "M1-CH",
+  "M2-L01": "M2-A",
+  "M2-L02": "M2-A",
+  "M2-L03": "M2-B",
+  "M2-L04": "M2-B",
+  "M2-PROF": "M2-CH",
+  "M3-L01": "M3-A",
+  "M3-L02": "M3-A",
+  "M3-L03": "M3-B",
+  "M3-L04": "M3-B",
+  "M3-L05": "M3-C",
+  "M3-PROF": "M3-CH",
+  "M4-L01": "M4-A",
+  "M4-L02": "M4-A",
+  "M4-L03": "M4-B",
+  "M4-L04": "M4-B",
+  "M4-PROF": "M4-CH",
+};
+
+export function resolveLessonId(id: string): string {
+  return LEGACY_LESSON_IDS[id] ?? id;
+}
+
+/** Passed-old-path rules used to mark a new round complete on load. */
+export const CAMPAIGN_MIGRATION: Record<string, { allOf?: string[]; anyOf?: string[] }> = {
+  "M0-A": { anyOf: ["M0-PROF", "M0-L05"], allOf: ["M0-L01", "M0-L02", "M0-L04", "M0-L05"] },
+  "M0-B": { anyOf: ["M0-L03", "M0-PROF"] },
+  "M1-A": { anyOf: ["M1-PROF"], allOf: ["M1-L01", "M1-L02"] },
+  "M1-B": { anyOf: ["M1-PROF"], allOf: ["M1-L03", "M1-L04"] },
+  "M1-C": { anyOf: ["M1-PROF"], allOf: ["M1-L05", "M1-L06"] },
+  "M1-CH": { anyOf: ["M1-PROF"] },
+  "M2-A": { anyOf: ["M2-PROF"], allOf: ["M2-L01", "M2-L02"] },
+  "M2-B": { anyOf: ["M2-PROF"], allOf: ["M2-L03", "M2-L04"] },
+  "M2-CH": { anyOf: ["M2-PROF"] },
+  "M3-A": { anyOf: ["M3-PROF"], allOf: ["M3-L01", "M3-L02"] },
+  "M3-B": { anyOf: ["M3-PROF"], allOf: ["M3-L03", "M3-L04"] },
+  "M3-C": { anyOf: ["M3-PROF", "M3-L05"] },
+  "M3-CH": { anyOf: ["M3-PROF"] },
+  "M4-A": { anyOf: ["M4-PROF"], allOf: ["M4-L01", "M4-L02"] },
+  "M4-B": { anyOf: ["M4-PROF", "M4-L04"] },
+  "M4-CH": { anyOf: ["M4-PROF"] },
+};
+
 export function getLesson(id: string): AnyLessonDef | undefined {
-  return ALL_LESSONS.find((l) => l.id === id);
+  const resolved = resolveLessonId(id);
+  return ALL_LESSONS.find((l) => l.id === resolved);
 }
 
 export function getFlightLesson(id: string): FlightLessonDef | undefined {

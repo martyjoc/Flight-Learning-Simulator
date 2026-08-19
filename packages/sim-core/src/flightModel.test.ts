@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createInitialAircraft, createSimWorld, runSeconds, setControls, stepSim } from "./flightModel.js";
-import { enuAlongRight } from "./math.js";
+import { enuAlongRight, wrapDeg180 } from "./math.js";
 
 describe("flight model acceptance (Phase 0 subset)", () => {
   it("A1: can sustain roughly level flight with partial power", () => {
@@ -120,6 +120,64 @@ describe("flight model acceptance (Phase 0 subset)", () => {
     expect(world.aircraft.headingTrueDeg).toBeLessThan(66);
     const lat = enuAlongRight(world.aircraft.position.x, world.aircraft.position.z, 60).rightM;
     expect(Math.abs(lat)).toBeLessThan(18);
+  });
+
+  it("airborne rudder yaws with inertia instead of snapping heading", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({ altMslFt: 2500, iasKts: 95, headingTrueDeg: 0 }),
+      stabilityAssist: 0,
+      groundEnabled: false,
+    });
+    setControls(world, { throttle: 0.65, yaw: 1 });
+    for (let i = 0; i < 8; i++) stepSim(world, 0.02);
+    const early = world.aircraft.headingTrueDeg;
+    expect(early).toBeGreaterThan(0.05);
+    expect(early).toBeLessThan(3);
+    expect(world.aircraft.sideslipDeg).toBeLessThan(-0.25);
+    expect(world.aircraft.headingTrueDeg).toBeGreaterThan(world.aircraft.trackDeg + 0.15);
+    runSeconds(world, 1.5);
+    const held = world.aircraft.headingTrueDeg;
+    expect(held).toBeGreaterThan(early + 2);
+    expect(held).toBeLessThan(25);
+    const trackHeld = world.aircraft.trackDeg;
+    expect(Math.abs(wrapDeg180(trackHeld))).toBeLessThan(6);
+    setControls(world, { throttle: 0.65, yaw: 0 });
+    runSeconds(world, 1.2);
+    expect(Math.abs(world.aircraft.sideslipDeg)).toBeLessThan(8);
+  });
+
+  it("a right bank without rudder puts the ball right; E brings it back", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({ altMslFt: 2500, iasKts: 95, headingTrueDeg: 0, bankDeg: 30 }),
+      stabilityAssist: 0,
+      groundEnabled: false,
+    });
+    setControls(world, { throttle: 0.7, roll: 0, yaw: 0 });
+    runSeconds(world, 1.2);
+    expect(world.aircraft.bankDeg).toBeGreaterThan(18);
+    expect(world.aircraft.sideslipDeg).toBeGreaterThan(3);
+    const ballOut = world.aircraft.sideslipDeg;
+    setControls(world, { throttle: 0.7, yaw: 0.85 });
+    runSeconds(world, 1.2);
+    expect(world.aircraft.sideslipDeg).toBeLessThan(ballOut - 0.4);
+  });
+
+  it("an uncoordinated bank sinks more than a coordinated one", () => {
+    const slip = createSimWorld({
+      aircraft: createInitialAircraft({ altMslFt: 2500, iasKts: 95, headingTrueDeg: 0, bankDeg: 30 }),
+      stabilityAssist: 0,
+      groundEnabled: false,
+    });
+    const coord = createSimWorld({
+      aircraft: createInitialAircraft({ altMslFt: 2500, iasKts: 95, headingTrueDeg: 0, bankDeg: 30 }),
+      stabilityAssist: 0,
+      groundEnabled: false,
+    });
+    setControls(slip, { throttle: 0.72, yaw: 0 });
+    setControls(coord, { throttle: 0.72, yaw: 30 / 28 });
+    runSeconds(slip, 6);
+    runSeconds(coord, 6);
+    expect(Math.abs(slip.aircraft.sideslipDeg)).toBeGreaterThan(Math.abs(coord.aircraft.sideslipDeg) + 1.5);
   });
 
   it("rudder on the rollout changes heading at landing speed", () => {
@@ -291,6 +349,35 @@ describe("energy exchange (pitch trades speed and height)", () => {
     expect(world.aircraft.onGround).toBe(true);
     expect(world.aircraft.iasKts).toBeLessThan(1);
     expect(Math.hypot(world.aircraft.position.x - x0, world.aircraft.position.z - z0)).toBeLessThan(2);
+  });
+
+  it("easy practice auto-coordinates so a bank without rudder keeps the ball in", () => {
+    const world = createSimWorld({
+      aircraft: createInitialAircraft({ altMslFt: 2500, iasKts: 95, headingTrueDeg: 0, bankDeg: 30 }),
+      stabilityAssist: 0,
+      groundEnabled: false,
+      practiceLevel: "easy",
+    });
+    setControls(world, { throttle: 0.7, yaw: 0 });
+    runSeconds(world, 1.5);
+    expect(Math.abs(world.aircraft.sideslipDeg)).toBeLessThan(1);
+    expect(Math.abs(world.aircraft.headingTrueDeg - world.aircraft.trackDeg)).toBeLessThan(1);
+  });
+
+  it("landing flaps add drag so the same nose-down attitude is slower", () => {
+    const clean = createSimWorld({
+      aircraft: createInitialAircraft({ altMslFt: 2000, iasKts: 80, headingTrueDeg: 0, pitchDeg: -4 }),
+      groundEnabled: false,
+    });
+    const flapped = createSimWorld({
+      aircraft: createInitialAircraft({ altMslFt: 2000, iasKts: 80, headingTrueDeg: 0, pitchDeg: -4 }),
+      groundEnabled: false,
+    });
+    setControls(clean, { throttle: 0.15, flaps: 0 });
+    setControls(flapped, { throttle: 0.15, flaps: 2 / 3 });
+    runSeconds(clean, 8);
+    runSeconds(flapped, 8);
+    expect(flapped.aircraft.iasKts).toBeLessThan(clean.aircraft.iasKts - 3);
   });
 
   it("full throttle from a standstill accelerates on the runway", () => {

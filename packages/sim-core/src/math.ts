@@ -89,6 +89,13 @@ export function wrapDeg360(deg: number): number {
   return d;
 }
 
+/** Smallest signed angle, −180..180. */
+export function wrapDeg180(deg: number): number {
+  let d = wrapDeg360(deg);
+  if (d > 180) d -= 360;
+  return d;
+}
+
 /** Along-track and right-of-track (m) for a runway heading in ENU. */
 export function enuAlongRight(
   xM: number,

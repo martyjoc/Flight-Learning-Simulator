@@ -172,6 +172,15 @@ export class FlightScene {
     tail.position.z = -3.2;
     tail.position.y = 1.0;
 
+    const nose = MeshBuilder.CreateCylinder("nose", { height: 1.8, diameterTop: 0.15, diameterBottom: 1.05 }, this.scene);
+    const noseMat = new StandardMaterial("noseMat", this.scene);
+    noseMat.diffuseColor = new Color3(0.95, 0.75, 0.12);
+    noseMat.emissiveColor = new Color3(0.25, 0.18, 0.02);
+    nose.material = noseMat;
+    nose.parent = this.aircraftRoot;
+    nose.rotation.x = Math.PI / 2;
+    nose.position.z = 4.4;
+
     window.addEventListener("resize", this.onResize);
   }
 
@@ -283,11 +292,13 @@ export class FlightScene {
     const roll = (ac.bankDeg * Math.PI) / 180;
     this.aircraftRoot.rotationQuaternion = Quaternion.RotationYawPitchRoll(yaw, -pitch, -roll);
 
-    // Chase camera: yaw/pitch only so the sky/ground split stays level when wings are level.
+    // Chase along the *path* so a rudder input is visible: the aeroplane yaws
+    // under the camera (E = nose right) instead of the whole world snapping.
+    const trackRad = ((ac.trackDeg ?? ac.headingTrueDeg) * Math.PI) / 180;
     const back = 18;
     const up = 5.2;
-    const camX = p.x - Math.sin(yaw) * Math.cos(pitch) * back;
-    const camZ = p.z - Math.cos(yaw) * Math.cos(pitch) * back;
+    const camX = p.x - Math.sin(trackRad) * Math.cos(pitch) * back;
+    const camZ = p.z - Math.cos(trackRad) * Math.cos(pitch) * back;
     const camY = p.y + up - Math.sin(pitch) * 7;
     this.camera.position.set(camX, camY, camZ);
     const aimY = p.y + 1.2 + Math.sin(pitch) * 3;

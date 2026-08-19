@@ -7,7 +7,7 @@ import {
   saveProgress,
   type ProgressState,
 } from "@fls/progress";
-import { nextRecommendedLesson } from "@fls/lesson-engine";
+import { migrateCampaignLessons, nextRecommendedLesson } from "@fls/lesson-engine";
 import { HomePage } from "./pages/HomePage";
 import { DebriefPage } from "./pages/DebriefPage";
 import { LessonRouter } from "./pages/LessonRouter";
@@ -18,8 +18,12 @@ export function App() {
 
   useEffect(() => {
     void loadProgress().then((p) => {
-      setProgress(p);
-      setShowDisclaimer(p.disclaimerAcceptedVersion !== DISCLAIMER_VERSION);
+      const migrated = migrateCampaignLessons(p);
+      if (migrated !== p) {
+        void saveProgress({ ...migrated, updatedAt: new Date().toISOString() });
+      }
+      setProgress(migrated);
+      setShowDisclaimer(migrated.disclaimerAcceptedVersion !== DISCLAIMER_VERSION);
     });
   }, []);
 

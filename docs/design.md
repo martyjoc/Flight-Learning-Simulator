@@ -33,7 +33,7 @@ Most consumer flight simulators optimize for world fidelity and systems depth (M
 
 ### Current state
 
-**Thin v1 hardening (active).** Workspace is a playable TypeScript monorepo: React + Babylon.js client, energy / point-mass 172-class model (`@fls/sim-core`), TypeScript lesson catalog (not YAML), IndexedDB progress. **M0–M4 + two sandboxes are playable** at a schematic YPJT 06. M5–M9 exist only as curriculum in this document. Flight model is teaching-oriented energy / point-mass, not 6-DOF coefficient tables. Shared circuit geometry lives in `@fls/sim-core` (`CIRCUIT`: LAT vs TO 06, ~2 km finals, painted-strip landing). Next: closed playtest, then M5 radio still at YPJT — not Perth world or a model rewrite.
+**Thin v1 hardening (active).** Workspace is a playable TypeScript monorepo: React + Babylon.js client, energy / point-mass 172-class model (`@fls/sim-core`), TypeScript lesson catalog (not YAML), IndexedDB progress. **M0–M4 are 12 required compound rounds** (two or three scored points each) plus optional `*-CH` challenges and hoop/circuit sandboxes at a schematic YPJT 06. Failures write a correction card; compound rounds can retry the failed bit. M5–M9 exist only as curriculum in this document. Flight model is teaching-oriented energy / point-mass, not 6-DOF coefficient tables. Shared circuit geometry lives in `@fls/sim-core` (`CIRCUIT`: LAT vs TO 06, ~2 km finals, painted-strip landing). Next: helicopter program on this stack — not M5 radio or Perth yet. One idea per *phase* inside a round, not one unlock per idea.
 
 ### Pain points this design addresses
 
@@ -351,7 +351,7 @@ export interface GeoOrigin {
 
 ### Design principles
 
-1. **One primary idea per lesson**; secondary skills practiced, not introduced.
+1. **One primary idea per phase** inside a compound round (2–3 scored points). Secondary skills practiced, not introduced as extra unlocks.
 2. **Tell → show → do → debrief** with coach verbosity that decays as mastery rises.
 3. **Mastery gates** are quantitative where possible; soft skills use rubric scores.
 4. **Spaced practice:** later modules re-test earlier skills under load.

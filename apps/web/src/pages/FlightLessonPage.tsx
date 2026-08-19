@@ -3,11 +3,16 @@ import { Link, Navigate, useNavigate, useParams } from "react-router-dom";
 import { SIM_DT, SIM_HZ } from "@fls/config";
 import { KeyboardMouseInput } from "@fls/input";
 import {
+  activeInitial,
+  activeMode,
+  activeParams,
   createLessonRuntime,
   getFlightLesson,
   isLessonUnlocked,
   nextRecommendedLesson,
+  restartCurrentStage,
   updateLesson,
+  type FlightInitial,
   type LessonRuntime,
 } from "@fls/lesson-engine";
 import {
@@ -53,6 +58,10 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
   const terminalPublishedRef = useRef(false);
   const [paused, setPaused] = useState(true);
   const [briefingOpen, setBriefingOpen] = useState(true);
+  const [quizIndex, setQuizIndex] = useState(0);
+  const [quizScore, setQuizScore] = useState(0);
+  const [quizDone, setQuizDone] = useState(false);
+  const [quizPassed, setQuizPassed] = useState(() => !getFlightLesson(lessonId ?? "")?.preflightQuiz);
   const [lesson, setLesson] = useState<LessonRuntime | null>(null);
   const [hud, setHud] = useState({
     alt: 0,
@@ -62,6 +71,8 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     bank: 0,
     pitch: 0,
     throttle: 0,
+    flaps: 0,
+    slip: 0,
     stall: false,
     rwyLat: 0,
     rwyAlong: 0,
@@ -85,46 +96,68 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     hoopHasAfter: false,
   });
 
-  const bootstrapWorld = useCallback(() => {
-    if (!def) return null;
+  function courseIdOf(runtime: LessonRuntime | null): string {
+    if (!def) return "";
+    return (runtime ? activeParams(runtime).courseId : def.params.courseId) ?? def.id;
+  }
+
+  const spawnWorld = useCallback((initial: FlightInitial) => {
     const ac = createInitialAircraft({
-      altMslFt: def.initial.altMslFt,
-      iasKts: def.initial.iasKts,
-      headingTrueDeg: def.initial.headingTrueDeg,
-      onGround: def.initial.onGround ?? false,
-      xM: def.initial.xM ?? 500,
-      zM: def.initial.zM ?? 800,
-      bankDeg: def.initial.bankDeg,
-      pitchDeg: def.initial.pitchDeg,
+      altMslFt: initial.altMslFt,
+      iasKts: initial.iasKts,
+      headingTrueDeg: initial.headingTrueDeg,
+      onGround: initial.onGround ?? false,
+      xM: initial.xM ?? 500,
+      zM: initial.zM ?? 800,
+      bankDeg: initial.bankDeg,
+      pitchDeg: initial.pitchDeg,
     });
     const world = createSimWorld({
       aircraft: ac,
-      stabilityAssist: def.initial.stabilityAssist,
+      stabilityAssist: initial.stabilityAssist,
       groundElevMslM: 30,
       groundEnabled: true,
+      practiceLevel: progress?.settings.practiceLevel ?? "easy",
       wind: {
-        fromDegTrue: def.initial.windFromDegTrue ?? 0,
-        speedKts: def.initial.windSpeedKts ?? 0,
-        gustKts: def.initial.windGustKts ?? 0,
+        fromDegTrue: initial.windFromDegTrue ?? 0,
+        speedKts: initial.windSpeedKts ?? 0,
+        gustKts: initial.windGustKts ?? 0,
       },
     });
-    setControls(world, { throttle: def.initial.throttle, pitch: 0 });
+    setControls(world, { throttle: initial.throttle, pitch: 0 });
+    return world;
+  }, [progress?.settings.practiceLevel]);
+
+  useEffect(() => {
+    setQuizIndex(0);
+    setQuizScore(0);
+    setQuizDone(false);
+    setQuizPassed(!def?.preflightQuiz);
+    setBriefingOpen(true);
+    briefingRef.current = true;
+  }, [def?.id, def?.preflightQuiz]);
+
+  const bootstrapWorld = useCallback(() => {
+    if (!def) return null;
+    const runtime = createLessonRuntime(def, {
+      practiceLevel: progress?.settings.practiceLevel ?? "easy",
+    });
+    const world = spawnWorld(activeInitial(runtime));
     worldRef.current = world;
-    const runtime = createLessonRuntime(def);
     lessonRef.current = runtime;
     setLesson({
       ...runtime,
       objectives: runtime.objectives.map((o) => ({ ...o })),
     });
     return world;
-  }, [def]);
+  }, [def, spawnWorld]);
 
   useEffect(() => {
     if (!disclaimerReady || !def || !unlocked) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
 
-    const course = courseForLesson(def.id);
+    const course = courseForLesson(courseIdOf(createLessonRuntime(def)));
     courseTrackerRef.current = course ? createCourseTracker(course) : null;
     if (course) {
       setHud((h) => ({
@@ -153,6 +186,7 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     let last = performance.now();
     let raf = 0;
     let hudFrame = 0;
+    let lastSpawnSeq = lessonRef.current?.stageSpawnSeq ?? 0;
     const hoopLampHold = { mode: "off" as HoopLamp, until: 0 };
     terminalPublishedRef.current = false;
 
@@ -165,6 +199,8 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
         bank: w.aircraft.bankDeg,
         pitch: w.aircraft.pitchDeg,
         throttle: w.controls.throttle,
+        flaps: w.controls.flaps,
+        slip: Math.max(-1, Math.min(1, (w.aircraft.sideslipDeg ?? 0) / 10)),
         stall: w.aircraft.stallWarning,
         ...(() => {
           const r = enuAlongRight(w.aircraft.position.x, w.aircraft.position.z, 60);
@@ -192,13 +228,14 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
         last = now;
 
         // Freeze sim after pass/fail, but keep rendering so the view never dies.
-        if (pausedRef.current || briefingRef.current) {
+        if (pausedRef.current || briefingRef.current || lessonRef.current?.stageIntro) {
           horn.setActive(false);
           scene.syncAircraft(worldRef.current!.aircraft);
           if (courseTrackerRef.current) {
             scene.syncHoops(courseTrackerRef.current, worldRef.current!.aircraft);
           }
           scene.render();
+          if (lessonRef.current?.stageIntro) publishLessonUi(worldRef.current!, lessonRef.current);
           return;
         }
 
@@ -219,6 +256,18 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
           };
           if (lessonRef.current) {
             lessonRef.current = updateLesson(lessonRef.current, snap, SIM_DT);
+            const spawned = lessonRef.current;
+            if (spawned.stageSpawnSeq !== lastSpawnSeq) {
+              lastSpawnSeq = spawned.stageSpawnSeq;
+              const nextWorld = spawnWorld(activeInitial(spawned));
+              worldRef.current = nextWorld;
+              const nextCourse = courseForLesson(courseIdOf(spawned));
+              courseTrackerRef.current = nextCourse ? createCourseTracker(nextCourse) : null;
+              input.setThrottle(activeInitial(spawned).throttle);
+              scene.syncAircraft(nextWorld.aircraft);
+              if (courseTrackerRef.current) scene.syncHoops(courseTrackerRef.current, nextWorld.aircraft);
+              if (spawned.stageIntro) acc = 0;
+            }
           }
           if (courseTrackerRef.current) {
             const ev = stepCourseTracker(courseTrackerRef.current, w.aircraft.position);
@@ -265,7 +314,11 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     const onKey = (e: KeyboardEvent) => {
       if (e.code === "Escape") {
         // Don't toggle pause overlay after the lesson already ended.
-        if (lessonRef.current?.status === "passed" || lessonRef.current?.status === "failed") {
+        if (
+          lessonRef.current?.status === "passed" ||
+          lessonRef.current?.status === "failed" ||
+          lessonRef.current?.stageIntro
+        ) {
           return;
         }
         pausedRef.current = !pausedRef.current;
@@ -305,10 +358,16 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
         status: lesson.status,
         score: lesson.score,
         holdAccumS: lesson.holdAccumS,
-        holdNeedS: def.params.holdSeconds ?? def.params.stallHoldSeconds ?? 0,
-        mode: def.mode,
+        holdNeedS: activeParams(lesson).holdSeconds ?? activeParams(lesson).stallHoldSeconds ?? 0,
+        mode: activeMode(lesson),
         samples: lesson.samples,
-        targetAltMslFt: def.params.targetAltMslFt ?? def.params.captureAltMslFt ?? def.initial.altMslFt,
+        targetAltMslFt:
+          activeParams(lesson).targetAltMslFt ??
+          activeParams(lesson).captureAltMslFt ??
+          activeInitial(lesson).altMslFt,
+        correction: lesson.correction,
+        objectives: lesson.objectives,
+        failMessage: lesson.cues[0]?.message,
       }),
     );
   }
@@ -344,18 +403,62 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
     setPaused(false);
   }
 
+  function startNextPart() {
+    const runtime = lessonRef.current;
+    if (!runtime) return;
+    runtime.stageIntro = undefined;
+    hornRef.current?.unlock();
+    briefingRef.current = false;
+    setBriefingOpen(false);
+    pausedRef.current = false;
+    setPaused(false);
+    setLesson({
+      ...runtime,
+      stageIntro: undefined,
+      objectives: runtime.objectives.map((o) => ({ ...o })),
+      cues: [...runtime.cues],
+    });
+  }
+
+  function retryThisBit() {
+    const runtime = lessonRef.current;
+    if (!runtime || !def) return;
+    restartCurrentStage(runtime);
+    const world = spawnWorld(activeInitial(runtime));
+    worldRef.current = world;
+    const course = courseForLesson(courseIdOf(runtime));
+    courseTrackerRef.current = course ? createCourseTracker(course) : null;
+    sceneRef.current?.syncAircraft(world.aircraft);
+    if (courseTrackerRef.current) sceneRef.current?.syncHoops(courseTrackerRef.current, world.aircraft);
+    inputRef.current?.setThrottle(activeInitial(runtime).throttle);
+    terminalPublishedRef.current = false;
+    briefingRef.current = false;
+    setBriefingOpen(false);
+    pausedRef.current = false;
+    setPaused(false);
+    setLesson({
+      ...runtime,
+      objectives: runtime.objectives.map((o) => ({ ...o })),
+      cues: [...runtime.cues],
+    });
+  }
+
   function resetLesson() {
     const world = bootstrapWorld();
     if (!world || !def) return;
-    const course = courseForLesson(def.id);
+    const course = courseForLesson(courseIdOf(lessonRef.current));
     courseTrackerRef.current = course ? createCourseTracker(course) : null;
     sceneRef.current?.syncAircraft(world.aircraft);
     if (courseTrackerRef.current) {
       sceneRef.current?.syncHoops(courseTrackerRef.current, world.aircraft);
     }
-    inputRef.current?.setThrottle(def.initial.throttle);
+    inputRef.current?.setThrottle(activeInitial(lessonRef.current ?? createLessonRuntime(def)).throttle);
     briefingRef.current = true;
     terminalPublishedRef.current = false;
+    setQuizIndex(0);
+    setQuizScore(0);
+    setQuizDone(false);
+    setQuizPassed(!def.preflightQuiz);
     setBriefingOpen(true);
     pausedRef.current = true;
     setPaused(true);
@@ -367,6 +470,8 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
       bank: world.aircraft.bankDeg,
       pitch: world.aircraft.pitchDeg,
       throttle: def.initial.throttle,
+      flaps: 0,
+      slip: 0,
       stall: false,
       rwyLat: 0,
       rwyAlong: 0,
@@ -430,6 +535,22 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
               </div>
               <div className="ai-wings" />
             </div>
+            {(progress?.settings.practiceLevel ?? "easy") !== "easy" && (
+            <div
+              className="slip"
+              title="E = right rudder = nose right. Q = left rudder = nose left. Chase the ball."
+            >
+              <span className="slip-label">SLIP</span>
+              <div className="slip-row">
+                <span className="slip-pedal">Q</span>
+                <div className="slip-track">
+                  <span className="slip-center" />
+                  <span className="slip-dot" style={{ transform: `translateX(${hud.slip * 13}px)` }} />
+                </div>
+                <span className="slip-pedal">E</span>
+              </div>
+            </div>
+            )}
             <div className="readout">
               <span className="label">ALT ft</span>
               {Math.round(hud.alt)}
@@ -463,6 +584,10 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
               <span className="label">THR</span>
               {hud.throttle < 0.02 ? "IDLE" : `${Math.round(hud.throttle * 100)}%`}
             </div>
+            <div className={`readout ${hud.flaps < 0.5 ? "" : "ias-ok"}`} title="F cycles 0 / 10 / 20 / 30">
+              <span className="label">FLAPS</span>
+              {Math.round(hud.flaps * 3) * 10}
+            </div>
             <div
               className={`readout ${Math.abs(hud.rwyLat) > 40 ? "ias-caution" : "ias-ok"}`}
               title="Left/right of the 06 centreline — not how far along the runway you are"
@@ -480,6 +605,7 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
               {hud.rwyAlong < 0 ? Math.round(-hud.rwyAlong) : `+${Math.round(hud.rwyAlong)}`}
             </div>
           </div>
+        </div>
           <div className="hud-panel coach">
             {hud.hoopTotal > 0 && (
               <div className="hoop-nav-row">
@@ -511,23 +637,17 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
                 </p>
               </div>
             )}
-            {(def.mode === "circuit" || def.kind === "sandbox") && (
-              <p className="cue info hud-legend">
-                LAT = left/right of the strip · TO 06 = along the runway to the numbers
-              </p>
-            )}
             {hud.stall && (
               <p className="cue warn stall-banner" role="alert">
                 STALL HORN — lower the nose (W)
               </p>
             )}
-            {(lesson?.cues ?? []).slice(0, 3).map((c) => (
+            {(lesson?.cues ?? []).slice(0, 2).map((c) => (
               <p key={c.id + c.message} className={`cue ${c.severity}`}>
                 {c.message}
               </p>
             ))}
           </div>
-        </div>
 
         <div className="gps-map-slot">
           {hud.hoopTotal > 0 && hud.hoopName ? (
@@ -558,7 +678,7 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
               ))}
             </ul>
           </div>
-          <div className="hud-panel" style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+          <div className="hud-panel hud-actions">
             <button
               type="button"
               onClick={() => {
@@ -578,7 +698,64 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
         </div>
       </div>
 
-      {briefingOpen && (
+      {briefingOpen && def.preflightQuiz && !quizPassed && (
+        <div className="overlay-center">
+          <div className="overlay-card">
+            <h2>{def.preflightQuiz.title}</h2>
+            {!quizDone ? (
+              <>
+                <p className="muted">
+                  Question {quizIndex + 1} of {def.preflightQuiz.questions.length}
+                </p>
+                <p>{def.preflightQuiz.questions[quizIndex]?.q}</p>
+                <div className="actions" style={{ flexDirection: "column", alignItems: "stretch" }}>
+                  {def.preflightQuiz.questions[quizIndex]?.options.map((opt, i) => (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => {
+                        const q = def.preflightQuiz!.questions[quizIndex]!;
+                        const nextScore = quizScore + (i === q.answer ? 1 : 0);
+                        setQuizScore(nextScore);
+                        if (quizIndex + 1 >= def.preflightQuiz!.questions.length) {
+                          setQuizDone(true);
+                          if (nextScore / def.preflightQuiz!.questions.length >= def.preflightQuiz!.passFraction) {
+                            setQuizPassed(true);
+                          }
+                        } else {
+                          setQuizIndex((n) => n + 1);
+                        }
+                      }}
+                    >
+                      {opt}
+                    </button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <>
+                <p>
+                  You scored {quizScore}/{def.preflightQuiz.questions.length}. Need{" "}
+                  {Math.ceil(def.preflightQuiz.passFraction * def.preflightQuiz.questions.length)} to fly.
+                </p>
+                <button
+                  type="button"
+                  className="primary"
+                  onClick={() => {
+                    setQuizIndex(0);
+                    setQuizScore(0);
+                    setQuizDone(false);
+                  }}
+                >
+                  Try the questions again
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {briefingOpen && quizPassed && (
         <div className="overlay-center">
           <div className="overlay-card">
             <h2>
@@ -589,9 +766,20 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
                 <li key={line}>{line}</li>
               ))}
             </ul>
+            {def.stages && def.stages.length > 1 ? (
+              <p className="muted" style={{ fontSize: "0.85rem" }}>
+                {def.stages.length} points this round
+                {def.stages.map((s) => ` · ${s.label}`).join("")}
+              </p>
+            ) : null}
             <p className="muted" style={{ fontSize: "0.85rem" }}>
               {isSandbox ? "Sandbox · " : ""}
-              sim {SIM_HZ} Hz · assist {Math.round(def.initial.stabilityAssist * 100)}%
+              {progress?.settings.practiceLevel === "easy"
+                ? "Easy — bank turns you; flaps and rudder optional."
+                : progress?.settings.practiceLevel === "medium"
+                  ? "Medium — landing flaps on; rudder coached."
+                  : "Advanced — flaps required; keep the slip ball in."}{" "}
+              · assist {Math.round(def.initial.stabilityAssist * 100)}%
             </p>
             <div className="actions">
               <button type="button" className="primary" onClick={startFlying}>
@@ -608,13 +796,37 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
       {!isSandbox && (lesson?.status === "passed" || lesson?.status === "failed") && (
         <div className="overlay-center">
           <div className="overlay-card">
-            <h2>{lesson.status === "passed" ? "Lesson complete" : "Lesson ended"}</h2>
+            <h2>{lesson.status === "passed" ? "Round complete" : "Not this time"}</h2>
             <p>
               Score <strong>{lesson.score}</strong>
-              {lesson.status === "passed" ? " — objective complete." : " — reset and try again."}
+              {lesson.status === "passed" ? " — you had the points that matter." : ""}
             </p>
-            {lesson.cues[0]?.message && <p className={`cue ${lesson.cues[0].severity}`}>{lesson.cues[0].message}</p>}
+            {lesson.correction ? (
+              <div className="card" style={{ margin: "0.75rem 0" }}>
+                <p style={{ margin: "0 0 0.4rem" }}>
+                  <strong>What happened.</strong> {lesson.correction.whatHappened}
+                </p>
+                <p style={{ margin: lesson.correction.tips?.length ? "0 0 0.4rem" : 0 }}>
+                  <strong>Next time.</strong> {lesson.correction.whatToChange}
+                  {lesson.correction.controls ? ` (${lesson.correction.controls})` : ""}
+                </p>
+                {lesson.correction.tips && lesson.correction.tips.length > 0 ? (
+                  <ul className="help-list" style={{ margin: "0.35rem 0 0" }}>
+                    {lesson.correction.tips.map((tip) => (
+                      <li key={tip}>{tip}</li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+            ) : (
+              lesson.cues[0]?.message && <p className={`cue ${lesson.cues[0].severity}`}>{lesson.cues[0].message}</p>
+            )}
             <div className="actions">
+              {lesson.status === "failed" && lesson.stageRetryAvailable && (
+                <button type="button" className="primary" onClick={retryThisBit}>
+                  Retry this bit
+                </button>
+              )}
               {lesson.status === "passed" && (
                 <button type="button" className="primary" onClick={() => navigate(`/lesson/${nextId}`)}>
                   Next: {nextId}
@@ -622,15 +834,15 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
               )}
               <button
                 type="button"
-                className={lesson.status === "passed" ? undefined : "primary"}
+                className={lesson.status === "failed" && !lesson.stageRetryAvailable ? "primary" : undefined}
                 onClick={() => {
                   void persistResult().then(() => navigate(`/debrief/${def.id}`));
                 }}
               >
-                View debrief
+                Why
               </button>
               <button type="button" onClick={resetLesson}>
-                Retry
+                Retry round
               </button>
               <Link className="btn" to="/">
                 Home
@@ -640,7 +852,40 @@ export function FlightLessonPage({ progress, onProgressChange, disclaimerReady }
         </div>
       )}
 
-      {paused && !briefingOpen && lesson?.status === "running" && (
+      {lesson?.status === "running" && lesson.stageIntro && !briefingOpen && (
+        <div className="overlay-center">
+          <div className="overlay-card">
+            <h2>Part {lesson.stageIntro.completedPart} complete</h2>
+            <p>
+              {lesson.stageIntro.completedLabel} is done. Now try Part {lesson.stageIntro.nextPart}:{" "}
+              <strong>{lesson.stageIntro.nextLabel}</strong>.
+            </p>
+            <ul className="help-list">
+              {lesson.stageIntro.briefing.map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+            <p className="muted" style={{ fontSize: "0.85rem" }}>
+              You are back on the numbers. Assist{" "}
+              {Math.round(activeInitial(lesson).stabilityAssist * 100)}%
+              {activeInitial(lesson).windSpeedKts
+                ? ` · wind ${activeInitial(lesson).windSpeedKts} kt from ${activeInitial(lesson).windFromDegTrue}°`
+                : ""}
+              .
+            </p>
+            <div className="actions">
+              <button type="button" className="primary" onClick={startNextPart}>
+                Start part {lesson.stageIntro.nextPart}
+              </button>
+              <button type="button" onClick={resetLesson}>
+                Retry round
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {paused && !briefingOpen && !lesson?.stageIntro && lesson?.status === "running" && (
         <div className="overlay-center">
           <div className="overlay-card">
             <h2>Paused</h2>

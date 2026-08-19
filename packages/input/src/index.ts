@@ -26,6 +26,7 @@ export class KeyboardMouseInput {
   private lastSampleAt = 0;
   private pitchHeldS = 0;
   private rollHeldS = 0;
+  private yawHeldS = 0;
   private target: Window | null = null;
   /** +1 adding power, -1 reducing; last throttle key wins so Shift/Ctrl cannot cancel. */
   private throttleIntent = 0;
@@ -177,8 +178,12 @@ export class KeyboardMouseInput {
     else this.rollHeldS = 0;
     const rollMag =
       this.rollHeldS <= 0 ? 0 : this.rollHeldS < 0.2 ? 0.4 : Math.min(1, 0.4 + (this.rollHeldS - 0.2) * 1.5);
-    const yawRight = this.keys.has("KeyE") ? 1 : 0;
-    const yawLeft = this.keys.has("KeyQ") ? 1 : 0;
+    const yawRightRaw = this.keys.has("KeyE") ? 1 : 0;
+    const yawLeftRaw = this.keys.has("KeyQ") ? 1 : 0;
+    if (yawRightRaw || yawLeftRaw) this.yawHeldS += dt;
+    else this.yawHeldS = 0;
+    const yawMag =
+      this.yawHeldS <= 0 ? 0 : this.yawHeldS < 0.28 ? 0.2 : Math.min(1, 0.2 + (this.yawHeldS - 0.28) * 0.95);
 
     if (this.throttleIntent > 0) {
       this.throttle = Math.min(1, this.throttle + THROTTLE_HOLD_PER_SEC * dt);
@@ -191,7 +196,7 @@ export class KeyboardMouseInput {
     return {
       pitch: (pitchUpRaw - pitchDownRaw) * pitchMag,
       roll: (rollRightRaw - rollLeftRaw) * rollMag,
-      yaw: yawRight - yawLeft,
+      yaw: (yawRightRaw - yawLeftRaw) * yawMag,
       throttle: this.throttle,
       flaps: this.flaps,
       brakes,
@@ -205,6 +210,7 @@ export class KeyboardMouseInput {
     this.lastSampleAt = 0;
     this.pitchHeldS = 0;
     this.rollHeldS = 0;
+    this.yawHeldS = 0;
     this.throttleIntent = 0;
     return zeroControls();
   }
@@ -213,10 +219,10 @@ export class KeyboardMouseInput {
 export const CONTROL_HELP = [
   "W/S or ↑/↓ — pitch (tap to set, release to hold; hold longer to keep moving)",
   "A/D or ←/→ — roll (tap to set bank, release to hold; opposite tap to roll out)",
-  "Q/E — rudder (yaw)",
+  "Q — left rudder (nose left) · E — right rudder (nose right)",
   "Shift or ] — smooth throttle up · Ctrl or [ — smooth throttle down (hold for a slow ramp)",
   "1–9 set 10–90% power · 0 = idle · + / − nudge 3%",
-  "F — cycle flaps",
+  "F — flaps 0 / 10 / 20 / 30 (two notches on final)",
   "B — brakes (on ground)",
   "Esc — pause",
 ] as const;

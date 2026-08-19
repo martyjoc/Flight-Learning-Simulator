@@ -9,8 +9,8 @@ A pedagogy-first web flight learning game. Master the basics of a light trainer 
 Full product & technical design: [`docs/design.md`](docs/design.md)
 
 **Thin v1 (current ship target):** modules M0–M4 at Jandakot only.  
-**Now playable:** M0 ground school, M1 basic maneuvers, M2 energy / slow flight / stalls, M3 takeoff / circuit / landing, M4 go-around / crosswind, plus practice-area and YPJT-circuit sandboxes.  
-**Next:** harden circuit feel (LAT vs TO 06, flare, painted runway), then a small playtest — not M5 radio or Perth yet. See [`docs/design.md`](docs/design.md).  
+**Now playable:** 12 required compound rounds (ground school through crosswind) plus optional module challenges and hoop/circuit sandboxes. A miss explains what happened and how to correct it; compound rounds can retry the bit you failed.  
+**Next:** helicopter program after this stack is stable — not M5 radio or Perth yet. See [`docs/design.md`](docs/design.md).  
 **Platform:** browser (TypeScript, React, Babylon.js).  
 **Aircraft:** Cessna 172-class trainer.
 
@@ -49,13 +49,13 @@ Lessons are a TypeScript catalog in `packages/lesson-engine` (YAML pipeline is a
 ## Phase 0 / 1 / 2 (thin v1) goals
 
 - Disclaimer → campaign hub  
-- **M0** ground school (controls, axes, instruments, checklist, proficiency)  
-- **M1** straight & level, power/airspeed, climbs, descents, turns, combined, proficiency  
-- **M2** energy trade, slow flight, stall recognition & recovery, proficiency  
-- **M3** takeoff, left-hand circuit, landing at YPJT 06  
-- **M4** go-around, settle a landing, light crosswind  
-- **Sandbox** free flight after M1-L04; circuits after M3-L01  
-- Debrief charts + local save  
+- **M0** ground school + controls in motion  
+- **M1** attitude/power, climb/descent, turns (optional challenge)  
+- **M2** energy + slow flight, stall (optional challenge)  
+- **M3** into the pattern, approach and land, full circuit (optional challenge)  
+- **M4** refuse or settle, crosswind (optional challenge)  
+- **Sandbox** free flight after M1-B; circuits after M3-A  
+- Debrief with a correction card + local save  
 
 ```bash
 npm test

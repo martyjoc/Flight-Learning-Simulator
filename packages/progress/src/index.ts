@@ -11,24 +11,27 @@ export interface LessonResult {
 }
 
 export interface ProgressState {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   disclaimerAcceptedVersion: string | null;
   lessons: Record<string, LessonResult>;
   settings: {
     graphicsQuality: "low" | "medium" | "high";
     mouseSensitivity: number;
+    /** easy = no flaps/yaw requirements; advanced = ball + landing flaps. */
+    practiceLevel: "easy" | "medium" | "advanced";
   };
   updatedAt: string;
 }
 
 export function defaultProgress(): ProgressState {
   return {
-    schemaVersion: 1,
+    schemaVersion: 2,
     disclaimerAcceptedVersion: null,
     lessons: {},
     settings: {
       graphicsQuality: "medium",
       mouseSensitivity: 1,
+      practiceLevel: "easy",
     },
     updatedAt: new Date().toISOString(),
   };
@@ -48,6 +51,20 @@ function openDb(): Promise<IDBDatabase> {
   });
 }
 
+function normalizeProgress(raw: ProgressState | undefined): ProgressState {
+  const base = defaultProgress();
+  if (!raw) return base;
+  return {
+    ...base,
+    ...raw,
+    settings: {
+      ...base.settings,
+      ...raw.settings,
+      practiceLevel: raw.settings?.practiceLevel ?? "easy",
+    },
+  };
+}
+
 export async function loadProgress(): Promise<ProgressState> {
   try {
     const db = await openDb();
@@ -55,7 +72,7 @@ export async function loadProgress(): Promise<ProgressState> {
       const tx = db.transaction(STORE, "readonly");
       const req = tx.objectStore(STORE).get("main");
       req.onsuccess = () => {
-        resolve((req.result as ProgressState | undefined) ?? defaultProgress());
+        resolve(normalizeProgress(req.result as ProgressState | undefined));
       };
       req.onerror = () => reject(req.error);
     });
@@ -86,7 +103,7 @@ export function exportProgressJson(state: ProgressState): string {
 
 export function importProgressJson(raw: string): ProgressState {
   const parsed = JSON.parse(raw) as ProgressState;
-  if (parsed.schemaVersion !== 1) {
+  if (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2) {
     throw new Error("Unsupported progress schema");
   }
   return parsed;

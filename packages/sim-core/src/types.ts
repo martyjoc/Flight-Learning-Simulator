@@ -32,6 +32,8 @@ export interface WindState {
   gustKts: number;
 }
 
+export type PracticeLevel = "easy" | "medium" | "advanced";
+
 export interface SimConfig {
   /** Rate damping assist 0..1 (teaching aid). */
   stabilityAssist: number;
@@ -40,6 +42,8 @@ export interface SimConfig {
   groundElevMslM: number;
   /** Enable simple ground contact. */
   groundEnabled: boolean;
+  /** easy = auto-coordinate, no flap/yaw requirements. Tests default advanced. */
+  practiceLevel: PracticeLevel;
 }
 
 export const defaultSimConfig = (): SimConfig => ({
@@ -47,6 +51,7 @@ export const defaultSimConfig = (): SimConfig => ({
   wind: { fromDegTrue: 0, speedKts: 0, gustKts: 0 },
   groundElevMslM: 30, // ~99 ft
   groundEnabled: true,
+  practiceLevel: "advanced",
 });
 
 export interface AircraftState {
@@ -78,8 +83,10 @@ export interface AircraftState {
   iasKts: number;
   /** Altitude MSL feet */
   altMslFt: number;
-  /** Heading true degrees */
+  /** Heading true degrees — where the nose points. */
   headingTrueDeg: number;
+  /** Track true degrees — where the aeroplane is going. Bank turns this. */
+  trackDeg: number;
   /** Vertical speed fpm */
   vsFpm: number;
   /** Bank degrees (positive right) */
@@ -92,6 +99,8 @@ export interface AircraftState {
   pitchTrimDeg: number;
   /** Flight-path angle degrees (positive climbing). Used for energy exchange. */
   flightPathDeg: number;
+  /** Inclinometer: positive = ball to the right = press E (right rudder). */
+  sideslipDeg: number;
 }
 
 export interface SimSnapshot {

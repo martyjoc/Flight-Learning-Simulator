@@ -96,18 +96,49 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
   const [checklistHint, setChecklistHint] = useState<string | null>(null);
   const [finished, setFinished] = useState(false);
   const [score, setScore] = useState(0);
+  const [schoolStep, setSchoolStep] = useState(0);
+
+  const schoolFlow = def?.groundType === "ground-school";
+  const schoolPhase = schoolFlow
+    ? (["welcome", "axes-quiz", "bank", "instruments-quiz", "checklist"] as const)[schoolStep] ??
+      "checklist"
+    : def?.groundType;
 
   const questions = useMemo(() => {
     if (!def) return [];
-    if (def.groundType === "axes-quiz") return AXES_QUESTIONS;
-    if (def.groundType === "crosswind-quiz") return CROSSWIND_QUESTIONS;
-    if (def.groundType === "instruments-quiz" || def.groundType === "proficiency") {
-      return def.groundType === "proficiency"
+    const type = schoolFlow ? schoolPhase : def.groundType;
+    if (type === "axes-quiz") return AXES_QUESTIONS;
+    if (type === "bank") {
+      return [
+        {
+          q: "When you bank, the lift from the wings…",
+          options: ["Stays straight up", "Tilts with the wings, so some of it pulls you around the turn", "Only changes airspeed"],
+          answer: 1,
+        },
+        {
+          q: "Why do you often sink when you roll into a turn?",
+          options: [
+            "The engine always loses power in a bank",
+            "Less of the lift is left pointing up, so you need a little extra nose-up (S)",
+            "The rudder is fighting the turn",
+          ],
+          answer: 1,
+        },
+        {
+          q: "What actually curves the path you fly?",
+          options: ["Rudder only", "Flaps", "Bank — aileron (A/D) tilts the wings"],
+          answer: 2,
+        },
+      ];
+    }
+    if (type === "crosswind-quiz") return CROSSWIND_QUESTIONS;
+    if (type === "instruments-quiz" || type === "proficiency") {
+      return type === "proficiency"
         ? [...AXES_QUESTIONS.slice(0, 3), ...INSTRUMENT_QUESTIONS.slice(0, 5)]
         : INSTRUMENT_QUESTIONS;
     }
     return [];
-  }, [def]);
+  }, [def, schoolFlow, schoolPhase]);
 
   if (!def) return <Navigate to="/" replace />;
   if (!unlocked) {
@@ -124,6 +155,17 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
 
   async function complete(passScore: number) {
     if (!progress || !def) return;
+    if (schoolFlow && schoolStep < 4) {
+      setSchoolStep((s) => s + 1);
+      setQuizIndex(0);
+      setQuizScore(0);
+      setQuizDone(false);
+      setQuizMisses([]);
+      setControlPicks({});
+      setChecklistStep(0);
+      setScore((prev) => Math.max(prev, passScore));
+      return;
+    }
     const next = await recordLessonResult(progress, {
       lessonId: def.id,
       status: "passed",
@@ -153,8 +195,9 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
     if (quizIndex + 1 >= questions.length) {
       setQuizDone(true);
       const pct = Math.round((newScore / questions.length) * 100);
+      const quizType = schoolFlow ? schoolPhase : def.groundType;
       const need =
-        def.groundType === "proficiency" ? 0.85 : def.groundType === "axes-quiz" ? 1 : 0.8;
+        quizType === "proficiency" ? 0.85 : quizType === "axes-quiz" || quizType === "bank" ? 1 : 0.8;
       if (newScore / questions.length >= need) {
         void complete(pct);
       }
@@ -205,7 +248,14 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
         ))}
       </ul>
 
-      {def.groundType === "welcome" && !finished && (
+      {schoolFlow && !finished && (
+        <p className="muted">
+          Step {schoolStep + 1} of 5
+          {[" · Controls", " · Axes", " · Bank", " · Instruments", " · Checklist"][schoolStep]}
+        </p>
+      )}
+
+      {(schoolPhase === "welcome") && !finished && (
         <section className="card ground-card">
           <h2>Identify the primary controls</h2>
           <p className="muted">Click each control hotspot on the trainer diagram.</p>
@@ -252,18 +302,67 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
         </section>
       )}
 
-      {(def.groundType === "axes-quiz" ||
-        def.groundType === "instruments-quiz" ||
-        def.groundType === "crosswind-quiz" ||
-        def.groundType === "proficiency") &&
+      {schoolPhase === "bank" && !finished && (
+        <section className="card ground-card">
+          <h2>What the wings do in a bank</h2>
+          <p>
+            Lift always acts roughly <strong>straight up out of the wings</strong>. When the wings are
+            level, that whole force holds you up. When you bank, the force tilts with the wing.
+          </p>
+          <div className="bank-diagram">
+            <div className="bank-card">
+              <h3>Wings level</h3>
+              <svg className="lift-svg" viewBox="0 0 160 90" aria-hidden>
+                <line x1="20" y1="55" x2="140" y2="55" stroke="#c5d0e0" strokeWidth="6" />
+                <line x1="80" y1="55" x2="80" y2="18" stroke="#3ecf8e" strokeWidth="3" markerEnd="url(#up)" />
+                <text x="86" y="28" fill="#3ecf8e" fontSize="11">
+                  lift (up)
+                </text>
+                <defs>
+                  <marker id="up" markerWidth="6" markerHeight="6" refX="3" refY="3" orient="auto">
+                    <path d="M0,0 L6,3 L0,6 Z" fill="#3ecf8e" />
+                  </marker>
+                </defs>
+              </svg>
+              <p className="muted">All of the lift holds height. Path is straight.</p>
+            </div>
+            <div className="bank-card">
+              <h3>Banked (A/D)</h3>
+              <svg className="lift-svg" viewBox="0 0 160 90" aria-hidden>
+                <g transform="rotate(-28 80 55)">
+                  <line x1="20" y1="55" x2="140" y2="55" stroke="#c5d0e0" strokeWidth="6" />
+                  <line x1="80" y1="55" x2="80" y2="16" stroke="#5eb1ff" strokeWidth="3" />
+                </g>
+                <text x="96" y="22" fill="#5eb1ff" fontSize="11">
+                  lift tilts
+                </text>
+                <text x="18" y="82" fill="#9aabc4" fontSize="10">
+                  some lift → turn, less left to hold you up
+                </text>
+              </svg>
+              <p className="muted">You curve. You also sink unless you ease the nose up a little (S).</p>
+            </div>
+          </div>
+          <p>
+            <strong>Aileron (A/D) banks the wings — that is what turns you.</strong> Rudder only yaws the
+            nose so it points along that path. You can leave rudder until later (Easy practice).
+          </p>
+        </section>
+      )}
+
+      {(schoolPhase === "axes-quiz" ||
+        schoolPhase === "bank" ||
+        schoolPhase === "instruments-quiz" ||
+        schoolPhase === "crosswind-quiz" ||
+        schoolPhase === "proficiency") &&
         !finished && (
           <section className="card ground-card">
             {!quizDone ? (
               <>
                 <p className="muted">
                   Question {quizIndex + 1} of {questions.length}
-                  {def.groundType === "axes-quiz" ? " · need all correct" : " · need 80%+"}
-                  {def.groundType === "proficiency" ? " · need 85%+" : ""}
+                  {schoolPhase === "axes-quiz" || schoolPhase === "bank" ? " · need all correct" : " · need 80%+"}
+                  {schoolPhase === "proficiency" ? " · need 85%+" : ""}
                 </p>
                 <h2>{questions[quizIndex]?.q}</h2>
                 <div className="quiz-options">
@@ -297,7 +396,7 @@ export function GroundLessonPage({ progress, onProgressChange }: Props) {
           </section>
         )}
 
-      {def.groundType === "checklist" && !finished && (
+      {schoolPhase === "checklist" && !finished && (
         <section className="card ground-card">
           <h2>Before-flight checklist</h2>
           <p className="muted">
